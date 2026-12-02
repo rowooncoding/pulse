@@ -44,6 +44,7 @@ export function Sidebar(p: {
   onFlowRemoved: (id: string) => void;
   theme: ThemeId;
   onTheme: (t: ThemeId) => void;
+  onCollapse: () => void;
   notify: (m: string) => void;
 }) {
   const { state, view } = p;
@@ -204,6 +205,12 @@ export function Sidebar(p: {
           {runCodex > 0 && <span className="pill codex" title="Codex 실행 중">{'</>'} {runCodex}</span>}
         </span>
         <ThemePicker value={p.theme} onChange={p.onTheme} />
+        <button className="icon-btn side-collapse" title="사이드바 접기 (⌘B)" aria-label="사이드바 접기" onClick={p.onCollapse}>
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+            <path d="M6 2.75v10.5" />
+          </svg>
+        </button>
       </div>
 
       <button className={`new-btn ${view.type === 'new' ? 'active' : ''}`} onClick={p.onNew}>

@@ -20,6 +20,31 @@ export function App() {
   const [toast, setToast] = useState<string>();
   const [models, setModels] = useState<ModelOptions>();
   const [theme, setTheme] = useState<ThemeId>(loadTheme);
+  // 사이드바 접기: 기억해 두고, ⌘B·⌘\ 로도 접고 편다
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('side-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('side-hidden', collapsed ? '1' : '0');
+    } catch {
+      // 저장 못 해도 이번 실행에는 적용
+    }
+  }, [collapsed]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B' || e.key === '\\')) {
+        e.preventDefault();
+        setCollapsed((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   useEffect(() => applyTheme(theme), [theme]);
   // 사이드바 아래 작은 사용량 막대: 3분마다 새로(서버는 60초 동안 저장값을 쓴다)
   const [usage, setUsage] = useState<Usage>();
@@ -81,7 +106,7 @@ export function App() {
   const meta = useMemo(() => Object.fromEntries(chats.map((c) => [c.id, c])), [chats]);
 
   return (
-    <div className="app">
+    <div className={`app ${collapsed ? 'side-collapsed' : ''}`}>
       {/* 뒤쪽 오로라: 코랄(Claude)·보라·청록(Codex) 빛이 천천히 떠다닌다 */}
       <div className="aurora" aria-hidden>
         <span className="a1" />
@@ -103,6 +128,7 @@ export function App() {
       <Sidebar
         theme={theme}
         onTheme={setTheme}
+        onCollapse={() => setCollapsed(true)}
         state={state}
         chats={chats}
         view={view}
@@ -128,6 +154,22 @@ export function App() {
         notify={notify}
       />
       <main className="main">
+        {/* 접혀 있을 때 왼쪽 위에 남는 버튼: 펼치기 · 새 채팅 */}
+        {collapsed && (
+          <div className="side-float">
+            <button className="icon-btn" title="사이드바 펼치기 (⌘B)" aria-label="사이드바 펼치기" onClick={() => setCollapsed(false)}>
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+            <path d="M6 2.75v10.5" />
+          </svg>
+            </button>
+            <button className="icon-btn" title="새 채팅" aria-label="새 채팅" onClick={() => setView({ type: 'new' })}>
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+                <path d="M8 3v10M3 8h10" />
+              </svg>
+            </button>
+          </div>
+        )}
         {!connected && <div className="banner warn">서버와 연결이 끊겼어요. 다시 연결하는 중…</div>}
         {view.type === 'new' && <NewChat models={models} repos={state.repos} onCreated={openChat} onFlowStarted={() => notify('자동 교차 리뷰를 시작했어요. 왼쪽 오케스트레이션에서 볼 수 있어요.')} notify={notify} />}
         {view.type === 'chat' && cache[view.id] && (
