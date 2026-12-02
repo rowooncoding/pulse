@@ -849,7 +849,7 @@ select.perm.read { color: var(--text-2); }
 /* 유리 패널: 뒤의 장면이 은은하게 비치게 */
 [data-theme='xmas'] .sidebar { background: rgba(30, 28, 30, 0.62); backdrop-filter: blur(14px) saturate(130%); -webkit-backdrop-filter: blur(14px) saturate(130%); border-right-color: rgba(255, 244, 228, 0.08); }
 [data-theme='xmas'] .chat-head { background: rgba(30, 28, 30, 0.5); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-[data-theme='xmas'] .composer { background: rgba(37, 36, 39, 0.72); border-color: rgba(255, 244, 228, 0.14); }
+[data-theme='xmas'] .composer { background: rgba(37, 36, 39, 0.88); border-color: rgba(255, 244, 228, 0.14); }
 [data-theme='xmas'] .usage-card, [data-theme='xmas'] .flow-card, [data-theme='xmas'] .dd-menu, [data-theme='xmas'] .sk-menu, [data-theme='xmas'] .menu, [data-theme='xmas'] .theme-menu { background: rgba(40, 38, 41, 0.94); }
 [data-theme='xmas'] .msg.user .bubble { background: rgba(50, 49, 52, 0.85); border-color: rgba(255, 244, 228, 0.12); }
 [data-theme='xmas'] .codebox { background: rgba(20, 19, 21, 0.85); }
@@ -1026,28 +1026,31 @@ body.resizing { cursor: col-resize; user-select: none; }
 [data-theme='xmas'] { --fade-rgb: 30, 28, 30; }
 .chat-main { position: relative; }
 .chat-main > .messages .messages-inner { padding-bottom: calc(var(--composer-h, 140px) + 16px); }
-.chat-main > .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 48px 24px 22px; pointer-events: none; }
+.chat-main > .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 84px 24px 22px; pointer-events: none; }
 .chat-main > .composer-wrap > * { pointer-events: auto; position: relative; }
 .chat-main > .composer-wrap::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(to bottom, rgba(var(--fade-rgb), 0) 0%, rgba(var(--fade-rgb), 0.32) 40%, rgba(var(--fade-rgb), 0.55) 100%);
-  backdrop-filter: blur(14px) saturate(125%);
-  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  /* 뒤 배경·글을 크게 뭉개서(색 덩어리만 남게) 입력창이 그 위에 떠 보이게. 색은 아주 옅게만 깐다 */
+  background: linear-gradient(to bottom, rgba(var(--fade-rgb), 0) 0%, rgba(var(--fade-rgb), 0.12) 45%, rgba(var(--fade-rgb), 0.28) 100%);
+  backdrop-filter: blur(32px) saturate(150%);
+  -webkit-backdrop-filter: blur(32px) saturate(150%);
   /* 위쪽 경계가 칼로 자른 듯 보이지 않게 흐림도 서서히 시작 */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.6) 40px, #000 96px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.6) 40px, #000 96px);
-  /* 뒤에 가려진 글이 있을 때만(위로 스크롤했을 때) 흐림이 나타난다. 맨 아래에선 배경이 끝까지 그대로 보인다 */
-  opacity: 0;
-  transition: opacity 0.35s ease;
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.55) 36px, #000 84px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.55) 36px, #000 84px);
 }
-.chat-main > .composer-wrap.covered::before { opacity: 1; }
 /* 대화가 짧아도 메시지 영역(크리스마스 테마의 판)이 아래 끝까지 이어지게 */
 .messages { display: flex; flex-direction: column; }
 .messages-inner { flex: 1 0 auto; width: 100%; }
-[data-theme='xmas'] .chat-main > .messages .messages-inner { margin-bottom: 0; border-radius: 18px 18px 0 0; }
+[data-theme='xmas'] .chat-main > .messages .messages-inner {
+  margin-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  /* 판은 바닥까지 이어지되, 입력창 뒤(아래 여백)에서는 서서히 사라져 흐려진 배경 그림이 보이게 */
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--composer-h, 140px) - 24px), transparent calc(100% - 24px));
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--composer-h, 140px) - 24px), transparent calc(100% - 24px));
+}
 
 /* ── 답변 중 보내기: 대기열·단축키 표시 ── */
 kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
@@ -1088,4 +1091,5 @@ kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
 .sc-bar { display: flex; align-items: center; gap: 6px; }
 .sc-note { font-size: 11px; color: var(--text-3); }
 [data-theme='xmas'] .sc-input { background: rgba(37, 36, 39, 0.78); border-color: rgba(255, 244, 228, 0.14); }
-.chat-main > .composer-wrap .composer { box-shadow: 0 18px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+.chat-main > .composer-wrap .composer { background: rgba(24, 25, 31, 0.86); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+[data-theme='xmas'] .chat-main > .composer-wrap .composer { background: rgba(37, 36, 39, 0.88); }

@@ -107,14 +107,10 @@ export function ChatView(p: {
 
   useEffect(() => setTitle(p.meta?.title ?? chat.title), [p.meta?.title, chat.title]);
 
-  // 입력창 뒤로 가려진 글이 있는지(위로 스크롤했을 때). 있을 때만 입력창 뒤를 흐리게 한다
-  const [covered, setCovered] = useState(false);
-  const measure = (el: HTMLDivElement) => setCovered(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
   // 맨 아래를 보고 있을 때만 새 글을 따라 내려간다
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-    if (el) measure(el);
   });
 
   const handoff = async (mode: HandoffMode) => {
@@ -315,7 +311,6 @@ export function ChatView(p: {
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          measure(el);
         }}
       >
         <div className="messages-inner" aria-live="polite">
@@ -325,7 +320,7 @@ export function ChatView(p: {
         </div>
       </div>
 
-      <div className={`composer-wrap ${covered ? 'covered' : ''}`} ref={composerRef}>
+      <div className="composer-wrap" ref={composerRef}>
         {busyElsewhere && <div className="banner">이 세션은 원래 앱에서 아직 실행 중이에요. 끝나면 여기서 이어서 말할 수 있어요.</div>}
         <Composer
           cwd={chat.cwd}
