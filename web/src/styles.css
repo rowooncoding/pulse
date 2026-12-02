@@ -894,8 +894,7 @@ select.perm.read { color: var(--text-2); }
 /* ── 사이드바 접기 ── */
 .app { transition: grid-template-columns 0.36s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .app.side-collapsed { grid-template-columns: 0px minmax(0, 1fr); }
-.sidebar { min-width: 0; overflow: hidden; transition: opacity 0.25s, transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.sidebar > * { min-width: 272px; }
+.sidebar { min-width: 0; transition: opacity 0.25s, transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .app.side-collapsed .sidebar { opacity: 0; transform: translateX(-24px); pointer-events: none; border-right: 0; }
 .side-collapse { width: 28px; height: 28px; border-radius: 8px; color: var(--text-3); margin-left: 2px; }
 .side-collapse:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
