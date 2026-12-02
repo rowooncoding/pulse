@@ -177,6 +177,61 @@ export function Sidebar(p: {
   };
   // 다른 앱 세션: 여기서 이어받은 대화가 있으면 그 대화 쪽에 보이므로 뺀다
   const outside = state.sessions.filter((s) => !state.linked[s.key] && show([s.tool]));
+
+  // 다른 앱 세션 한 줄: 대화 목록에 함께 섞여 보인다(원래 앱 이름·상태로 구분)
+  const sessionRow = (s: Session, depth: number) => (
+    <div
+      key={s.key}
+      // 대화 줄(chatrow)과 같은 모양: 왼쪽 색 막대·여백을 맞춰 한 목록으로 보이게
+      className={`side-item session chatrow only-${s.tool} ${s.tool} ${depth ? 'child' : ''}`}
+      style={{ '--depth': depth } as CSSProperties}
+      title={`${s.title}\n${s.cwd}${s.parentTitle ? `\n하위 세션 · 부모: ${s.parentTitle}` : ''}\n눌러서 이 화면에서 이어서 대화`}
+    >
+      {depth > 0 && <span className="tree-line" aria-hidden />}
+      <button className="side-hit" onClick={() => p.onSession(s)}>
+        <AgentIcon agent={s.tool} live={s.state === 'running'} done={s.state === 'done'} />
+        <span className="side-main">
+          <span className="side-title">{s.title}</span>
+          <span className="side-sub">
+            <span className={`agent-name ${s.tool}`}>
+              {s.tool === 'claude' ? 'Claude' : 'Codex'}
+              {s.surface === 'cli' ? ' CLI' : ' 앱'}
+            </span>
+            <span className="sep">·</span>
+            {s.project}
+            <span className="sep">·</span>
+            <span className={`st ${s.state}`}>{STATE_LABEL[s.state] ?? s.state}</span>
+          </span>
+          {/* 부모가 목록에 없으면(완료 확인 등으로 빠졌으면) 부모 이름을 한 줄로 */}
+          {s.parentTitle && !depth && <span className="side-parent">↳ {s.parentTitle}의 하위 세션</span>}
+        </span>
+      </button>
+      <span className="side-actions">
+        <button className="icon-btn" title="원래 앱에서 열기" onClick={() => api.focusSession(s.key).catch((e) => p.notify(e.message))}>
+          ↗
+        </button>
+        {s.state === 'done' && (
+          <button className="icon-btn" title="확인(목록에서 빼기)" onClick={() => api.ackSession(s.key).catch((e) => p.notify(e.message))}>
+            ✓
+          </button>
+        )}
+      </span>
+    </div>
+  );
+
+  // 대화와 다른 앱 세션을 한 목록으로: 최근 활동 순, 하위 대화·하위 세션은 부모 밑에
+  type Row = { kind: 'chat'; c: ChatMeta; at: number } | { kind: 'session'; s: Session; at: number };
+  const renderRows = (cs: ChatMeta[], ss: Session[]) => {
+    const rows: Row[] = [
+      ...cs.map((c) => ({ kind: 'chat' as const, c, at: c.updatedAt })),
+      ...ss.map((s) => ({ kind: 'session' as const, s, at: s.lastActivityAt || s.stateSince })),
+    ].sort((a, b) => b.at - a.at);
+    return nest(
+      rows,
+      (r) => (r.kind === 'chat' ? r.c.id : r.s.key),
+      (r) => (r.kind === 'chat' ? r.c.parentId : r.s.parentKey),
+    ).map(({ item: r, depth }) => (r.kind === 'chat' ? chatRow(r.c, depth) : sessionRow(r.s, depth)));
+  };
   const flows = filter === 'all' ? state.flows : [];
 
   const count = (a: AgentName) =>
@@ -243,14 +298,16 @@ export function Sidebar(p: {
       <div className="side-scroll">
         {filter !== 'all' ? (
           <>
-            {active.length > 0 && <div className="side-label">대화</div>}
-            {nest(active, (c) => c.id, (c) => c.parentId).map(({ item: c, depth }) => chatRow(c, depth))}
+            {active.length + outside.length > 0 && <div className="side-label">대화</div>}
+            {renderRows(active, outside)}
           </>
         ) : (
           GROUPS.map((g) => {
             const list = active.filter((c) => groupOf(c) === g.key);
-            if (!list.length) return null;
-            const running = list.filter((c) => c.running).length;
+            // 다른 앱 세션은 그 에이전트 묶음에 함께 넣는다
+            const sessions = g.key === 'both' ? [] : outside.filter((x) => x.tool === g.key);
+            if (!list.length && !sessions.length) return null;
+            const running = list.filter((c) => c.running).length + sessions.filter((x) => x.state === 'running').length;
             const shut = collapsed[g.key];
             return (
               <div key={g.key} className={`chat-group ${g.key}`}>
@@ -259,9 +316,9 @@ export function Sidebar(p: {
                   {g.icon}
                   <span className="group-label">{g.label}</span>
                   {running > 0 && <span className="group-live">{running} 답변 중</span>}
-                  <span className="cnt">{list.length}</span>
+                  <span className="cnt">{list.length + sessions.length}</span>
                 </button>
-                {!shut && nest(list, (c) => c.id, (c) => c.parentId).map(({ item: c, depth }) => chatRow(c, depth))}
+                {!shut && renderRows(list, sessions)}
               </div>
             );
           })
@@ -303,56 +360,6 @@ export function Sidebar(p: {
           </span>
           </div>
         ))}
-
-        {(['claude', 'codex'] as AgentName[]).map((tool) => {
-          const list = outside.filter((s) => s.tool === tool);
-          if (!list.length) return null;
-          return (
-            <div key={tool}>
-              <div className={`side-label tool ${tool}`}>
-                <AgentIcon agent={tool} size="sm" /> {tool === 'claude' ? 'Claude Code' : 'Codex'}에서 진행 중 <span className="cnt">{list.length}</span>
-              </div>
-              {nest(list, (s) => s.key, (s) => s.parentKey).map(({ item: s, depth }) => (
-                <div
-                  key={s.key}
-                  className={`side-item session ${s.tool} ${depth ? 'child' : ''}`}
-                  style={{ '--depth': depth } as CSSProperties}
-                  title={`${s.title}\n${s.cwd}${s.parentTitle ? `\n하위 세션 · 부모: ${s.parentTitle}` : ''}\n눌러서 이 화면에서 이어서 대화`}
-                >
-                  {depth > 0 && <span className="tree-line" aria-hidden />}
-                  <button className="side-hit" onClick={() => p.onSession(s)}>
-                    <AgentIcon agent={s.tool} live={s.state === 'running'} done={s.state === 'done'} />
-                    <span className="side-main">
-                      <span className="side-title">{s.title}</span>
-                      <span className="side-sub">
-                        <span className={`agent-name ${s.tool}`}>
-                          {s.tool === 'claude' ? 'Claude' : 'Codex'}
-                          {s.surface === 'cli' ? ' CLI' : ' 앱'}
-                        </span>
-                        <span className="sep">·</span>
-                        {s.project}
-                        <span className="sep">·</span>
-                        <span className={`st ${s.state}`}>{STATE_LABEL[s.state] ?? s.state}</span>
-                      </span>
-                      {/* 부모가 목록에 없으면(완료 확인 등으로 빠졌으면) 부모 이름을 한 줄로 */}
-                      {s.parentTitle && !depth && <span className="side-parent">↳ {s.parentTitle}의 하위 세션</span>}
-                    </span>
-                  </button>
-                  <span className="side-actions">
-                    <button className="icon-btn" title="원래 앱에서 열기" onClick={() => api.focusSession(s.key).catch((e) => p.notify(e.message))}>
-                      ↗
-                    </button>
-                    {s.state === 'done' && (
-                      <button className="icon-btn" title="확인(목록에서 빼기)" onClick={() => api.ackSession(s.key).catch((e) => p.notify(e.message))}>
-                        ✓
-                      </button>
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
-          );
-        })}
 
         {archived.length > 0 && (
           <div className="archive">

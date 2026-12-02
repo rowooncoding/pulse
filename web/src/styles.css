@@ -262,9 +262,6 @@ select.perm.read { color: var(--text-2); }
 /* 사이드바 줄: 고른 대화는 에이전트 색 막대 */
 .side-item.active.claude { box-shadow: inset 3px 0 0 var(--claude), inset 0 0 0 1px var(--line-2); }
 .side-item.active.codex { box-shadow: inset 3px 0 0 var(--codex), inset 0 0 0 1px var(--line-2); }
-.side-label.tool { display: flex; align-items: center; gap: 7px; }
-.side-label.tool.claude { color: #e39a7f; }
-.side-label.tool.codex { color: #6fd3c4; }
 .side-label .cnt { margin-left: auto; font-weight: 600; color: var(--text-3); padding-right: 6px; }
 .run-counts { margin-left: auto; display: flex; gap: 4px; }
 .run-counts .pill { margin: 0; }
