@@ -74,6 +74,63 @@ function md(text: string): ReactNode {
   );
 }
 
+type Block = { type: 'text'; text: string } | { type: 'tools'; labels: string[] };
+
+/** 답변과 작업 과정 나누기: 마지막 도구 묶음 뒤의 글 = 답변. 도구가 없으면 전부 답변 */
+function splitAnswer(blocks: Block[]): { process: Block[]; answer: Block[] } {
+  let lastTools = -1;
+  blocks.forEach((b, i) => {
+    if (b.type === 'tools') lastTools = i;
+  });
+  if (lastTools < 0) return { process: [], answer: blocks };
+  const after = blocks.slice(lastTools + 1);
+  if (after.some((b) => b.type === 'text')) return { process: blocks.slice(0, lastTools + 1), answer: after };
+  // 도구 사용 뒤에 글이 없으면(마지막 글이 도구 앞에 있음) 마지막 글을 답변으로
+  let lastText = -1;
+  blocks.forEach((b, i) => {
+    if (b.type === 'text') lastText = i;
+  });
+  if (lastText < 0) return { process: blocks, answer: [] };
+  return { process: blocks.filter((_, i) => i !== lastText), answer: [blocks[lastText]] };
+}
+
+/** 접힌 작업 과정: 중간 메모와 도구 사용을 순서대로 */
+function Process({ blocks }: { blocks: Block[] }) {
+  const [open, setOpen] = useState(false);
+  const tools = blocks.reduce((n, b) => n + (b.type === 'tools' ? b.labels.length : 0), 0);
+  const notes = blocks.filter((b) => b.type === 'text').length;
+  return (
+    <div className={`process ${open ? 'open' : ''}`}>
+      <button className="process-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className={`chev ${open ? 'open' : ''}`}>▸</span>
+        작업 과정
+        <span className="process-meta">
+          {tools > 0 && `도구 ${tools}번`}
+          {tools > 0 && notes > 0 && ' · '}
+          {notes > 0 && `중간 메모 ${notes}개`}
+        </span>
+      </button>
+      {open && (
+        <div className="process-body">
+          {blocks.map((b, i) =>
+            b.type === 'tools' ? (
+              b.labels.map((l, j) => (
+                <div key={`${i}-${j}`} className="tool-line">
+                  {l}
+                </div>
+              ))
+            ) : (
+              <div key={i} className="process-note md">
+                {md(b.text)}
+              </div>
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const Message = memo(function Message({ item, order = 0, onOpenChat }: { item: ChatItem; order?: number; onOpenChat?: (id: string) => void }) {
   // 대화를 열 때 아래쪽 항목부터 차례로(40ms 간격) 떠오르게 하는 순서
   const style = { '--i': order } as CSSProperties;
@@ -137,6 +194,8 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
 
   const live = item.status === 'running';
   const blocks = group(item.parts ?? []);
+  // 끝난 답변: 마지막 도구 사용 뒤의 글만 "답변"으로 남기고, 그 앞의 중간 메모·도구 사용은 "작업 과정"으로 접는다
+  const { process, answer } = live ? { process: [], answer: blocks } : splitAnswer(blocks);
   return (
     <div className={`msg agent enter ${item.agent} ${live ? 'live' : ''}`} style={style}>
       <div className="who">
@@ -146,9 +205,10 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
         {item.imported && <span className="tag">이전 기록</span>}
       </div>
       <div className="body">
-        {blocks.map((b, i) =>
+        {process.length > 0 && <Process blocks={process} />}
+        {answer.map((b, i) =>
           b.type === 'tools' ? (
-            <Tools key={i} labels={b.labels} live={live && i === blocks.length - 1} />
+            <Tools key={i} labels={b.labels} live={live && i === answer.length - 1} />
           ) : (
             <div key={i} className="md">
               {md(b.text)}

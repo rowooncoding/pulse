@@ -300,6 +300,10 @@ export function serve(opts: { port: number; token: string }) {
         chats.rename(m[1], String(body.title ?? ''));
         return json(res, 200, { ok: true });
       }
+      if (p === '/api/archive/purge') {
+        const removed = chats.purgeArchived(body.withFiles === true);
+        return json(res, 200, { removed });
+      }
       if (p === '/api/sessions/open') {
         const s = store.collect().find((x) => x.tool === body.tool && x.id === body.id);
         if (!s) return json(res, 404, { error: '세션을 찾지 못했어요' });

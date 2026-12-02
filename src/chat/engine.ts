@@ -494,6 +494,13 @@ export class ChatManager extends EventEmitter {
     return c;
   }
 
+  /** 보관함의 대화를 모두 지운다. withFiles면 워크트리·빈 작업 공간 폴더도. 지운 개수를 돌려준다 */
+  purgeArchived(withFiles: boolean): number {
+    const ids = [...this.chats.values()].filter((c) => c.archived).map((c) => c.id);
+    for (const id of ids) this.remove(id, withFiles);
+    return ids.length;
+  }
+
   /** 보관함으로 옮기거나 꺼낸다(대화 기록·워크트리는 그대로) */
   archive(id: string, archived: boolean) {
     const c = this.chats.get(id);

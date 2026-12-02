@@ -51,3 +51,7 @@ node dist/cli.js flow review "할 일" --repo <저장소>   # 자동 교차 리�
 
 - 채팅의 "수정 허용"·"전체 허용"과 Chrome 제어는 에이전트가 **확인 없이** 파일을 고치거나 명령·브라우저 조작을 할 수 있게 해요. 믿을 수 있는 작업에만 쓰세요.
 - 사용량·세션 정보는 로컬 기록에서 읽어요. 데이터는 `~/.ai-status/`에만 저장되고 밖으로 보내지 않아요.
+
+## 사용한 외부 자료
+
+- 크리스마스 테마의 배경 그림(`web/src/themes/xmas-scene.svg`)은 [ASAP-Lab claude-code-themes](https://github.com/aiasapkr/ASAP-Lab)의 xmas 장면이에요. MIT 라이선스, Copyright (c) 2026 ASAP (@ai.asap.kr) — 전문은 `web/src/themes/ASAP-LICENSE.txt`.

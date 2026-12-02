@@ -189,6 +189,7 @@ export const api = {
   models: () => call<ModelOptions>('GET', '/api/models'),
   usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
+  purgeArchived: (withFiles: boolean) => call<{ removed: number }>('POST', '/api/archive/purge', { withFiles }),
   create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
   send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean; viaApp?: boolean }) => call('POST', `/api/chats/${id}/send`, b),
   handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) =>

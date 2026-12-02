@@ -2,6 +2,8 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { ago, api, confirmDiscardFlow, type AgentName, type ChatMeta, type Session, type State, type Usage } from './api';
 import type { View } from './App';
 import { AgentIcon, AgentNames, AgentStack } from './AgentIcon';
+import { ThemePicker } from './themes/ThemePicker';
+import type { ThemeId } from './themes';
 
 const STATE_LABEL: Record<string, string> = { running: '실행 중', waiting: '입력 대기', stale: '응답 없음', done: '완료' };
 const FLOW_LABEL: Record<string, string> = { running: '진행 중', awaiting_approval: '승인 대기', failed: '실패', stopped: '중단' };
@@ -40,6 +42,8 @@ export function Sidebar(p: {
   usage?: Usage;
   onUsage: () => void;
   onFlowRemoved: (id: string) => void;
+  theme: ThemeId;
+  onTheme: (t: ThemeId) => void;
   notify: (m: string) => void;
 }) {
   const { state, view } = p;
@@ -98,6 +102,24 @@ export function Sidebar(p: {
     try {
       await api.remove(c.id, withWt);
       p.onChatRemoved(c.id);
+    } catch (e) {
+      p.notify((e as Error).message);
+    }
+  };
+
+  // 보관함 일괄 삭제: 대화 기록을 지우고, 워크트리·빈 작업 공간이 딸린 대화가 있으면 그 폴더도 지울지 한 번 더 묻는다
+  const purgeArchived = async () => {
+    const all = p.chats.filter((c) => c.archived);
+    if (!all.length) return;
+    if (!confirm(`보관함의 대화 ${all.length}개를 모두 지울까요?\nClaude·Codex 쪽 세션 기록은 그대로 남아요.`)) return;
+    const withFolders = all.filter((c) => c.scratch || c.branch?.startsWith('ai-chat/'));
+    const withFiles =
+      withFolders.length > 0 &&
+      confirm(`이 중 ${withFolders.length}개는 워크트리나 빈 작업 공간 폴더가 있어요. 그 폴더(와 워크트리 브랜치)도 함께 지울까요?\n커밋하지 않은 변경·만든 파일은 사라지고 되돌릴 수 없어요.\n취소를 누르면 폴더는 남겨 둬요.`);
+    try {
+      const r = await api.purgeArchived(withFiles);
+      p.notify(`보관함 대화 ${r.removed}개를 지웠어요`);
+      for (const c of all) p.onChatRemoved(c.id);
     } catch (e) {
       p.notify((e as Error).message);
     }
@@ -181,6 +203,7 @@ export function Sidebar(p: {
           {runClaude > 0 && <span className="pill claude" title="Claude Code 실행 중">✳ {runClaude}</span>}
           {runCodex > 0 && <span className="pill codex" title="Codex 실행 중">{'</>'} {runCodex}</span>}
         </span>
+        <ThemePicker value={p.theme} onChange={p.onTheme} />
       </div>
 
       <button className={`new-btn ${view.type === 'new' ? 'active' : ''}`} onClick={p.onNew}>
@@ -311,9 +334,14 @@ export function Sidebar(p: {
 
         {archived.length > 0 && (
           <div className="archive">
-            <button className="side-label archive-toggle" onClick={() => setShowArchive((v) => !v)} aria-expanded={showArchive}>
-              <span className={`chev ${showArchive ? 'open' : ''}`}>▸</span> 보관함 <span className="cnt">{archived.length}</span>
-            </button>
+            <div className="archive-head">
+              <button className="side-label archive-toggle" onClick={() => setShowArchive((v) => !v)} aria-expanded={showArchive}>
+                <span className={`chev ${showArchive ? 'open' : ''}`}>▸</span> 보관함 <span className="cnt">{archived.length}</span>
+              </button>
+              <button className="archive-purge" title="보관함의 대화를 모두 지우기" onClick={() => void purgeArchived()}>
+                모두 지우기
+              </button>
+            </div>
             {showArchive && archived.map((c) => chatRow(c, 0))}
           </div>
         )}

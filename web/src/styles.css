@@ -797,3 +797,96 @@ select.perm.read { color: var(--text-2); }
 .scratch-ico { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 11px; color: #c4b5fd; background: rgba(139, 92, 246, 0.16); }
 .dd.scratch .dd-trigger { color: #c4b5fd; border-color: rgba(139, 92, 246, 0.4); }
 .scratch-note { color: #b8a9f5; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+
+/* ════════════════════════════════════════════════════════════════
+   테마: 크리스마스 (html[data-theme="xmas"])
+   레퍼런스: ASAP claude-code-themes의 xmas(MIT) — 장면 그림을 그대로 쓰고, 색은 따뜻한 갈색 바탕 + 금빛 강조색.
+   눈은 미리 그린 점 무늬를 transform으로만 내려(GPU가 처리) 창을 띄워 둬도 가볍게.
+   ════════════════════════════════════════════════════════════════ */
+.theme-picker { position: relative; margin-left: 4px; }
+.theme-btn { width: 28px; height: 28px; border-radius: 8px; color: var(--text-3); }
+.theme-btn:hover, .theme-btn.on { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+.brand .run-counts:empty + .theme-picker { margin-left: auto; }
+.theme-menu { position: absolute; top: calc(100% + 8px); right: -6px; z-index: 40; width: 320px; padding: 6px; border-radius: 14px; background: rgba(28, 29, 36, 0.97); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.75); transform-origin: top right; animation: ddInDown 0.24s cubic-bezier(0.34, 1.4, 0.64, 1) both; }
+.theme-opt { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; text-align: left; transition: background 0.15s; }
+.theme-opt:hover { background: rgba(255, 255, 255, 0.06); }
+.theme-opt.sel { background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
+.theme-thumb { width: 64px; height: 44px; border-radius: 8px; flex: none; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.theme-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.theme-text b { font-size: 13px; }
+.theme-text span { font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.theme-check { color: var(--green); font-weight: 800; }
+
+.xmas { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: #1d1c1f; }
+.xmas-scene { position: absolute; inset: 0; background-size: cover; background-position: center bottom; opacity: 0.9; }
+/* 가운데(대화 영역)는 어둡게 눌러 글자가 잘 읽히게, 양옆 트리·눈사람은 살린다 */
+.xmas-shade { position: absolute; inset: 0; background: radial-gradient(ellipse 46% 70% at 55% 46%, rgba(22, 20, 21, 0.82), rgba(22, 20, 21, 0.45) 65%, rgba(22, 20, 21, 0.15) 100%), linear-gradient(180deg, rgba(22, 20, 21, 0.35), transparent 30%); }
+.snow { position: absolute; left: 0; right: 0; top: -100%; height: 200%; will-change: transform; background-repeat: repeat; }
+.snow.s1 { background-image: radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.9), transparent 60%), radial-gradient(1.6px 1.6px at 120px 80px, rgba(255, 255, 255, 0.8), transparent 60%), radial-gradient(2.2px 2.2px at 200px 160px, rgba(255, 255, 255, 0.85), transparent 60%), radial-gradient(1.4px 1.4px at 60px 200px, rgba(255, 255, 255, 0.7), transparent 60%); background-size: 260px 260px; animation: snowFall 22s linear infinite; }
+.snow.s2 { background-image: radial-gradient(3px 3px at 50px 60px, rgba(255, 255, 255, 0.85), transparent 60%), radial-gradient(2.6px 2.6px at 230px 190px, rgba(255, 255, 255, 0.75), transparent 60%), radial-gradient(2.4px 2.4px at 330px 90px, rgba(255, 255, 255, 0.8), transparent 60%); background-size: 380px 380px; animation: snowFall 34s linear infinite; opacity: 0.85; }
+.snow.s3 { background-image: radial-gradient(4.5px 4.5px at 90px 120px, rgba(255, 255, 255, 0.7), transparent 60%), radial-gradient(3.6px 3.6px at 420px 300px, rgba(255, 255, 255, 0.6), transparent 60%); background-size: 520px 520px; animation: snowFall 48s linear infinite; opacity: 0.7; filter: blur(0.6px); }
+@keyframes snowFall { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(-40px, 50%, 0); } }
+.snow-pile { position: absolute; left: -5%; right: -5%; bottom: -30px; height: 70px; background: radial-gradient(ellipse 30% 60% at 15% 100%, #f3ede3, transparent 70%), radial-gradient(ellipse 35% 55% at 55% 100%, #ece4d8, transparent 70%), radial-gradient(ellipse 30% 60% at 90% 100%, #f5efe6, transparent 70%); opacity: 0.55; filter: blur(2px); }
+
+:root[data-theme='xmas'] {
+  --bg: #1d1c1f;
+  --side: #232225;
+  --panel: #2b2a2d;
+  --panel-2: #323134;
+  --line: rgba(255, 244, 228, 0.08);
+  --line-2: rgba(255, 244, 228, 0.15);
+  --text: #f6f1e8;
+  --text-2: #d9d1c4;
+  --text-3: #a59d91;
+  --violet: #f2b25a;
+  --green: #6fbf7f;
+  --amber: #f2c14e;
+  --red: #e8605b;
+}
+[data-theme='xmas'] body { background: #1d1c1f; }
+[data-theme='xmas'] .aurora { display: none; }
+/* 유리 패널: 뒤의 장면이 은은하게 비치게 */
+[data-theme='xmas'] .sidebar { background: rgba(30, 28, 30, 0.62); backdrop-filter: blur(14px) saturate(130%); -webkit-backdrop-filter: blur(14px) saturate(130%); border-right-color: rgba(255, 244, 228, 0.08); }
+[data-theme='xmas'] .chat-head { background: rgba(30, 28, 30, 0.5); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+[data-theme='xmas'] .composer { background: rgba(37, 36, 39, 0.72); border-color: rgba(255, 244, 228, 0.14); }
+[data-theme='xmas'] .usage-card, [data-theme='xmas'] .flow-card, [data-theme='xmas'] .dd-menu, [data-theme='xmas'] .sk-menu, [data-theme='xmas'] .menu, [data-theme='xmas'] .theme-menu { background: rgba(40, 38, 41, 0.94); }
+[data-theme='xmas'] .msg.user .bubble { background: rgba(50, 49, 52, 0.85); border-color: rgba(255, 244, 228, 0.12); }
+[data-theme='xmas'] .codebox { background: rgba(20, 19, 21, 0.85); }
+[data-theme='xmas'] .new-btn { background: linear-gradient(rgba(36, 34, 37, 0.9), rgba(36, 34, 37, 0.9)) padding-box, linear-gradient(90deg, #c8343a, #f2b25a, #3f8f5a) border-box; }
+[data-theme='xmas'] .new-btn:hover, [data-theme='xmas'] .new-btn.active { box-shadow: 0 0 22px -6px rgba(242, 178, 90, 0.7); }
+/* 제목 글자: 빨강 → 금빛 → 초록 */
+[data-theme='xmas'] .hero-title .grad { background-image: linear-gradient(90deg, #e8605b, #f2b25a, #f6e3b4, #6fbf7f, #e8605b); }
+[data-theme='xmas'] .hero b { color: #f2b25a; }
+/* 답변 중 입력칸 테두리: 크리스마스 전구 색 */
+[data-theme='xmas'] .composer.running::before { background: conic-gradient(from var(--angle), #e8605b, #f2b25a, #fff4e0, #6fbf7f, #f2b25a, #e8605b); }
+[data-theme='xmas'] .composer.running::after { background: radial-gradient(50% 120% at 15% 50%, #e8605b, transparent 70%), radial-gradient(50% 120% at 50% 50%, #f2b25a, transparent 70%), radial-gradient(50% 120% at 85% 50%, #6fbf7f, transparent 70%); }
+[data-theme='xmas'] .composer:focus-within::after { background: radial-gradient(60% 120% at 20% 50%, var(--ac), transparent 70%), radial-gradient(60% 120% at 85% 50%, #f2b25a, transparent 70%); }
+[data-theme='xmas'] .logo { box-shadow: inset 0 0 0 1px rgba(255, 244, 228, 0.18), 0 0 16px -6px rgba(242, 178, 90, 0.9); }
+[data-theme='xmas'] .handoff-pill, [data-theme='xmas'] .child-card { border-color: rgba(242, 178, 90, 0.4); }
+[data-theme='xmas'] .codebox-seg button.on, [data-theme='xmas'] .dd-opt.sel { background: rgba(242, 178, 90, 0.2); }
+[data-theme='xmas'] .dd-check { color: #f2b25a; }
+@media (prefers-reduced-motion: reduce) {
+  .snow { animation: none !important; }
+}
+/* 보관함 머리: 모두 지우기 */
+.archive-head { display: flex; align-items: center; }
+.archive-head .archive-toggle { flex: 1; }
+.archive-purge { font-size: 11px; font-weight: 700; color: var(--text-3); padding: 3px 8px; border-radius: 6px; margin-right: 4px; opacity: 0; transition: opacity 0.2s, color 0.2s, background 0.2s; }
+.archive:hover .archive-purge, .archive-purge:focus-visible { opacity: 1; }
+.archive-purge:hover { color: var(--red); background: rgba(251, 113, 133, 0.12); }
+/* 끝난 답변의 접힌 작업 과정 */
+.process { border-radius: 10px; }
+.process-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; color: var(--text-3); padding: 4px 9px 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02); transition: color 0.2s, background 0.2s; }
+.process-toggle:hover { color: var(--text-2); background: rgba(255, 255, 255, 0.05); }
+.process-toggle .chev { font-size: 10px; display: inline-block; transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.process-toggle .chev.open { transform: rotate(90deg); }
+.process-meta { font-weight: 500; color: var(--text-3); }
+.process-body { margin-top: 6px; padding: 8px 10px; border-left: 2px solid var(--line-2); display: flex; flex-direction: column; gap: 4px; animation: fadeThrough 0.25s ease-out both; }
+.process-body .tool-line { padding: 1px 0; }
+.process-note { font-size: 12.5px; color: var(--text-3); line-height: 1.6; }
+.process-note p { margin: 0.2em 0; }
+/* 테마 창은 사이드바 오른쪽으로 열고, 본문 위에 오도록 사이드바 층을 올린다 */
+.theme-menu { right: auto; left: -8px; transform-origin: top left; }
+.sidebar { z-index: 3; }
+/* 크리스마스: 대화 영역 뒤에 옅은 유리판을 깔아 그림 위에서도 글자가 잘 읽히게 */
+[data-theme='xmas'] .messages-inner { background: rgba(28, 26, 29, 0.58); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-radius: 18px; margin-top: 12px; margin-bottom: 12px; box-shadow: 0 0 0 1px rgba(255, 244, 228, 0.05); }

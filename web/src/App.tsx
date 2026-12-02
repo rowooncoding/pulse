@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar';
 import { ChatView } from './ChatView';
 import { NewChat } from './NewChat';
 import { FlowView } from './FlowView';
+import { XMAS_SCENE_URL, applyTheme, loadTheme, type ThemeId } from './themes';
 
 export type View = { type: 'new' } | { type: 'chat'; id: string } | { type: 'flow'; id: string } | { type: 'usage' };
 
@@ -18,6 +19,8 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [toast, setToast] = useState<string>();
   const [models, setModels] = useState<ModelOptions>();
+  const [theme, setTheme] = useState<ThemeId>(loadTheme);
+  useEffect(() => applyTheme(theme), [theme]);
   // 사이드바 아래 작은 사용량 막대: 3분마다 새로(서버는 60초 동안 저장값을 쓴다)
   const [usage, setUsage] = useState<Usage>();
   useEffect(() => {
@@ -86,7 +89,20 @@ export function App() {
         <span className="a3" />
         <span className="grain" />
       </div>
+      {/* 크리스마스 테마 배경: 그림 + 세 겹으로 내리는 눈 + 아래에 쌓인 눈(테마가 xmas일 때만 보인다) */}
+      {theme === 'xmas' && (
+        <div className="xmas" aria-hidden>
+          <div className="xmas-scene" style={{ backgroundImage: `url("${XMAS_SCENE_URL}")` }} />
+          <div className="xmas-shade" />
+          <div className="snow s1" />
+          <div className="snow s2" />
+          <div className="snow s3" />
+          <div className="snow-pile" />
+        </div>
+      )}
       <Sidebar
+        theme={theme}
+        onTheme={setTheme}
         state={state}
         chats={chats}
         view={view}
