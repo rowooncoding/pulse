@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { AGENT_LABEL, api, type AgentName, type Chat, type ChatMeta, type HandoffMode, type ModelOptions, type Permission, type State } from './api';
 import { Composer } from './Composer';
 import { Message } from './Message';
 import { AgentIcon } from './AgentIcon';
 import { Switch } from './Dropdown';
+import { SidePanel } from './SidePanel';
 
 export function ChatView(p: {
   chat: Chat;
@@ -39,6 +40,28 @@ export function ChatView(p: {
     } catch (e) {
       p.notify((e as Error).message);
     }
+  };
+  // 오른쪽 작업 패널(브랜치 상태·바뀐 코드): 열림·너비를 기억한다
+  const [panel, setPanel] = useState(() => localStorage.getItem('panel-open') === '1');
+  useEffect(() => localStorage.setItem('panel-open', panel ? '1' : '0'), [panel]);
+  const [panelW, setPanelW] = useState(() => Number(localStorage.getItem('panel-w')) || 460);
+  const split = useRef<HTMLDivElement>(null);
+  const startResize = (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const right = split.current?.getBoundingClientRect().right ?? window.innerWidth;
+    const move = (ev: PointerEvent) => setPanelW(Math.round(Math.min(Math.max(right - ev.clientX, 320), window.innerWidth * 0.65)));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('resizing');
+      setPanelW((w) => {
+        localStorage.setItem('panel-w', String(w));
+        return w;
+      });
+    };
+    document.body.classList.add('resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
   };
   const [note, setNote] = useState('');
   const [editing, setEditing] = useState(false);
@@ -137,6 +160,18 @@ export function ChatView(p: {
           </span>
         </div>
         <div className="head-actions">
+          <button
+            className={`btn ghost panel-btn ${panel ? 'on' : ''}`}
+            onClick={() => setPanel((v) => !v)}
+            title="오른쪽에 브랜치 상태와 바뀐 코드 보기"
+            aria-pressed={panel}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+              <path d="M10 2.75v10.5" />
+            </svg>
+            작업 상태
+          </button>
           {sourceSession && (
             <button className="btn ghost" onClick={() => api.focusSession(sourceSession.key).catch((e) => p.notify(e.message))}>
               원래 앱에서 열기 ↗
@@ -220,6 +255,8 @@ export function ChatView(p: {
         </div>
       </header>
 
+      <div className="chat-split" ref={split}>
+      <div className="chat-main">
       <div
         className="messages"
         ref={scroller}
@@ -263,6 +300,14 @@ export function ChatView(p: {
             }
           }}
         />
+      </div>
+      </div>
+      {panel && (
+        <div className="sp-wrap" style={{ width: panelW }}>
+          <div className="sp-resize" onPointerDown={startResize} title="끌어서 너비 바꾸기" aria-hidden />
+          <SidePanel chatId={chat.id} running={running} onClose={() => setPanel(false)} notify={p.notify} />
+        </div>
+      )}
       </div>
     </div>
   );

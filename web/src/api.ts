@@ -185,9 +185,30 @@ export interface SkillInfo {
   source: 'user' | 'project' | 'plugin' | 'system';
 }
 
+export interface GitCommit {
+  sha: string;
+  subject: string;
+  at: number;
+}
+
+/** 오른쪽 작업 패널: 대화가 작업하는 폴더의 git 상태 */
+export interface GitStatus {
+  repo: boolean;
+  cwd: string;
+  branch?: string;
+  head?: GitCommit;
+  base?: { sha: string; from?: string; kind: 'start' | 'head' };
+  upstream?: { name: string; ahead: number; behind: number };
+  commits: GitCommit[];
+  dirty: string[];
+  diff: string;
+  truncated: boolean;
+}
+
 export const api = {
   skills: (agent: AgentName, cwd: string) => call<SkillInfo[]>('GET', `/api/skills?agent=${agent}&cwd=${encodeURIComponent(cwd)}`),
   chat: (id: string) => call<Chat>('GET', `/api/chats/${id}`),
+  gitStatus: (id: string) => call<GitStatus>('GET', `/api/chats/${id}/git`),
   models: () => call<ModelOptions>('GET', '/api/models'),
   usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),

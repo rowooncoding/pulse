@@ -29,7 +29,7 @@ hljs.registerLanguage('typescript', typescript);
 hljs.registerLanguage('xml', xml);
 hljs.registerLanguage('yaml', yaml);
 
-const ALIAS: Record<string, string> = {
+export const ALIAS: Record<string, string> = {
   ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
   sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash', html: 'xml', vue: 'xml', svg: 'xml', yml: 'yaml',
   py: 'python', kt: 'kotlin', patch: 'diff', jsonc: 'json', json5: 'json', scss: 'css',
@@ -50,7 +50,7 @@ function looksLikeMarkdown(code: string): boolean {
   return heading && (list || bold);
 }
 
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
@@ -150,3 +150,4 @@ export function CodeBlock({ lang: rawLang, code, renderMarkdown }: { lang: strin
     </div>
   );
 }
+export { hljs };

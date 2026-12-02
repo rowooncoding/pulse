@@ -249,6 +249,10 @@ export function serve(opts: { port: number; token: string }) {
         const c = chats.get(m[1]);
         return c ? json(res, 200, { ...c, running: chats.isRunning(c.id) }) : json(res, 404, { error: '대화를 찾지 못했어요' });
       }
+      if (req.method === 'GET' && m && m[2] === 'git') {
+        if (!chats.get(m[1])) return json(res, 404, { error: '대화를 찾지 못했어요' });
+        return json(res, 200, await chats.gitStatus(m[1]));
+      }
       if (req.method === 'DELETE' && m && !m[2]) {
         chats.remove(m[1], url.searchParams.get('worktree') === '1');
         return json(res, 200, { ok: true });

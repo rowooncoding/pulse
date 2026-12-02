@@ -6,6 +6,7 @@
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
 import { guessType, suggestBranch } from './branchName.js';
+import { readGitStatus, type GitStatus } from './gitStatus.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -71,6 +72,8 @@ export interface Chat {
   /** 워크트리에서 작업하는 대화: 원래 저장소와 대화 전용 브랜치(cwd는 워크트리 경로) */
   repo?: string;
   branch?: string;
+  /** 워크트리를 만든 커밋과 그때의 브랜치(변경 비교 기준) */
+  base?: { sha: string; branch: string };
   /** 하위 대화면 부모 대화 ID */
   parentId?: string;
   /** 첫 턴에 부모 에이전트 세션을 갈라(fork) 시작한다 */
@@ -278,6 +281,16 @@ export class ChatManager extends EventEmitter {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  /** 오른쪽 작업 패널: 대화가 작업하는 폴더의 브랜치 상태와 변경 내용 */
+  gitStatus(id: string): Promise<GitStatus> {
+    const c = this.chats.get(id);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    // 전용 워크트리(부모의 워크트리를 함께 쓰는 하위 대화 포함)면 브랜치를 만든 시점부터 비교한다
+    const inWorktree = path.dirname(path.dirname(c.cwd)) === WORKTREE_DIR;
+    const base = c.base ?? (c.parentId ? this.chats.get(c.parentId)?.base : undefined);
+    return readGitStatus(c.cwd, { ownWorktree: inWorktree, base: inWorktree ? base : undefined });
+  }
+
   get(id: string): Chat | undefined {
     return this.chats.get(id);
   }
@@ -376,6 +389,7 @@ export class ChatManager extends EventEmitter {
     c.repo = root;
     c.project = path.basename(root);
     c.branch = `${guessType(text)}/${c.id}`;
+    c.base = { sha: git(top, ['rev-parse', 'HEAD']), branch: head };
     c.cwd = path.join(WORKTREE_DIR, c.project, c.id);
     fs.mkdirSync(path.dirname(c.cwd), { recursive: true });
     try {
