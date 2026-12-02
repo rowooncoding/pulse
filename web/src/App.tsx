@@ -45,6 +45,17 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // 접힌 채 왼쪽 끝이나 펼치기 버튼에 마우스를 올리면 목록을 잠깐 띄운다(벗어나면 0.25초 뒤 닫힘)
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<number | undefined>(undefined);
+  const hover = useCallback((inside: boolean) => {
+    window.clearTimeout(peekTimer.current);
+    if (inside) setPeek(true);
+    else peekTimer.current = window.setTimeout(() => setPeek(false), 250);
+  }, []);
+  useEffect(() => {
+    if (!collapsed) setPeek(false);
+  }, [collapsed]);
   useEffect(() => applyTheme(theme), [theme]);
   // 사이드바 아래 작은 사용량 막대: 3분마다 새로(서버는 60초 동안 저장값을 쓴다)
   const [usage, setUsage] = useState<Usage>();
@@ -125,10 +136,15 @@ export function App() {
           <div className="snow-pile" />
         </div>
       )}
+      {/* 접혀 있을 때 화면 왼쪽 끝의 보이지 않는 띠: 마우스를 대면 목록이 나온다 */}
+      {collapsed && <div className="side-edge" aria-hidden onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)} />}
       <Sidebar
         theme={theme}
         onTheme={setTheme}
-        onCollapse={() => setCollapsed(true)}
+        onCollapse={() => setCollapsed((v) => !v)}
+        collapsed={collapsed}
+        peek={collapsed && peek}
+        onHover={(inside) => collapsed && hover(inside)}
         state={state}
         chats={chats}
         view={view}
@@ -157,7 +173,14 @@ export function App() {
         {/* 접혀 있을 때 왼쪽 위에 남는 버튼: 펼치기 · 새 채팅 */}
         {collapsed && (
           <div className="side-float">
-            <button className="icon-btn" title="사이드바 펼치기 (⌘B)" aria-label="사이드바 펼치기" onClick={() => setCollapsed(false)}>
+            <button
+              className="icon-btn"
+              title="사이드바 펼치기 (⌘B)"
+              aria-label="사이드바 펼치기"
+              onClick={() => setCollapsed(false)}
+              onMouseEnter={() => hover(true)}
+              onMouseLeave={() => hover(false)}
+            >
               <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 2.75v10.5" />

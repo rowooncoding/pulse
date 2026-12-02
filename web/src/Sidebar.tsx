@@ -45,6 +45,10 @@ export function Sidebar(p: {
   theme: ThemeId;
   onTheme: (t: ThemeId) => void;
   onCollapse: () => void;
+  /** 접혀 있는지, 접힌 채 마우스로 잠깐 펼쳐 보는 중인지 */
+  collapsed?: boolean;
+  peek?: boolean;
+  onHover?: (inside: boolean) => void;
   notify: (m: string) => void;
 }) {
   const { state, view } = p;
@@ -182,7 +186,13 @@ export function Sidebar(p: {
   const runCodex = count('codex');
 
   return (
-    <aside className="sidebar">
+    <aside
+      className={`sidebar ${p.peek ? 'peek' : ''}`}
+      // 접혀서 숨어 있을 때는 키보드 이동(Tab)에서도 빠지게
+      inert={p.collapsed && !p.peek}
+      onMouseEnter={() => p.onHover?.(true)}
+      onMouseLeave={() => p.onHover?.(false)}
+    >
       <div className="brand">
         {/* 앱 아이콘과 같은 모양: 코랄→보라→청록 맥박선 + 끝의 점 */}
         <div className="logo">
@@ -205,7 +215,12 @@ export function Sidebar(p: {
           {runCodex > 0 && <span className="pill codex" title="Codex 실행 중">{'</>'} {runCodex}</span>}
         </span>
         <ThemePicker value={p.theme} onChange={p.onTheme} />
-        <button className="icon-btn side-collapse" title="사이드바 접기 (⌘B)" aria-label="사이드바 접기" onClick={p.onCollapse}>
+        <button
+          className="icon-btn side-collapse"
+          title={p.collapsed ? '사이드바 고정 (⌘B)' : '사이드바 접기 (⌘B)'}
+          aria-label={p.collapsed ? '사이드바 고정' : '사이드바 접기'}
+          onClick={p.onCollapse}
+        >
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 2.75v10.5" />

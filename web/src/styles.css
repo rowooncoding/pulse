@@ -906,4 +906,9 @@ select.perm.read { color: var(--text-2); }
 .app.side-collapsed .chat-head { padding-left: 96px; }
 .app.side-collapsed .usage { padding-top: 56px; }
 [data-theme='xmas'] .side-float { background: rgba(30, 28, 30, 0.7); }
+/* 접힌 사이드바는 본문 위에 겹쳐 두고 왼쪽 밖으로 빼 둔다 → 마우스를 대면(peek) 미끄러져 나온다 */
+.app.side-collapsed .main { grid-column: 2; }
+.app.side-collapsed .sidebar { position: absolute; top: 0; bottom: 0; left: 0; width: 272px; z-index: 30; transform: translateX(-100%); border-right: 1px solid var(--line); }
+.app.side-collapsed .sidebar.peek { opacity: 1; transform: none; pointer-events: auto; box-shadow: 18px 0 48px rgba(0, 0, 0, 0.45); }
+.side-edge { position: absolute; top: 0; bottom: 0; left: 0; width: 10px; z-index: 25; }
 @media (prefers-reduced-motion: reduce) { .app, .sidebar { transition: none; } }
