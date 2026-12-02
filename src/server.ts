@@ -9,9 +9,10 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ChatManager, type AgentName, type HandoffMode, type Permission } from './chat/engine.js';
+import { ChatManager, SCRATCH, type AgentName, type HandoffMode, type Permission } from './chat/engine.js';
 import { discardFlow, flowSummaries, updateFlow } from './flow/review-flow.js';
 import { runCliInGhostty } from './open.js';
 import { recentRepos } from './repos.js';
@@ -34,6 +35,7 @@ const MIME: Record<string, string> = {
 };
 
 const AGENTS = new Set(['claude', 'codex']);
+const flag = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
 const chrome = (body: any): boolean | undefined => (typeof body.chrome === 'boolean' ? body.chrome : undefined);
 /** 모델 이름: 별칭·모델 ID만(명령 인자로 넘기므로 글자를 제한한다). 빈 문자열은 '기본' */
 const model = (body: any): string | undefined =>
@@ -236,7 +238,9 @@ export function serve(opts: { port: number; token: string }) {
         return json(res, 200, { claude, codex: codexUsage(), pulse: pulseSpend(chats.all()) });
       }
       if (req.method === 'GET' && p === '/api/skills') {
-        const cwd = url.searchParams.get('cwd') ?? '';
+        // 폴더 없이 시작하는 채팅은 저장소 스킬이 없으니 홈 기준(내 스킬만)으로
+        const rawCwd = url.searchParams.get('cwd') ?? '';
+        const cwd = rawCwd === SCRATCH ? os.homedir() : rawCwd;
         const agent = url.searchParams.get('agent');
         if (!cwd || !fs.existsSync(cwd)) return json(res, 400, { error: '폴더를 찾지 못했어요' });
         return json(res, 200, agent === 'codex' ? codexSkills(cwd) : claudeSkills(cwd));
@@ -261,21 +265,21 @@ export function serve(opts: { port: number; token: string }) {
         const cwd = String(body.cwd ?? '');
         const text = String(body.text ?? '').trim();
         if (!text) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
-        if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) return json(res, 400, { error: '작업 폴더를 찾지 못했어요' });
-        const c = chats.create({ cwd, agent, permission, text, worktree: body.worktree === true, model: model(body), chrome: chrome(body) });
+        if (cwd !== SCRATCH && (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())) return json(res, 400, { error: '작업 폴더를 찾지 못했어요' });
+        const c = chats.create({ cwd, agent, permission, text, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { id: c.id });
       }
       if (m && m[2] === 'send') {
         const text = String(body.text ?? '').trim();
         if (!text) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
-        chats.send(m[1], { agent, text, permission, model: model(body), chrome: chrome(body) });
+        chats.send(m[1], { agent, text, permission, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { ok: true });
       }
       if (m && m[2] === 'handoff') {
         const to = body.to as AgentName;
         const mode = body.mode as HandoffMode;
         if (!AGENTS.has(to) || !['review', 'continue'].includes(mode)) return json(res, 400, { error: '넘길 대상과 방식을 확인해 주세요' });
-        chats.handoff(m[1], { to, mode, note: body.note, permission, model: model(body), chrome: chrome(body) });
+        chats.handoff(m[1], { to, mode, note: body.note, permission, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { ok: true });
       }
       if (m && m[2] === 'spawn') {

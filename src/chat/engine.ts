@@ -5,7 +5,7 @@
 //   Codex:  codex exec --json … / codex exec resume <스레드> --json …
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -13,7 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { ALLOWED, DISALLOWED } from '../flow/review-flow.js';
 import { describeClaudeTool, summarize } from '../util/describe.js';
-import { importHistory } from './history.js';
+import { codexRollout, importHistory } from './history.js';
+import { JsonlFollower } from '../util/jsonl.js';
+import { describeCodexTool } from '../util/describe.js';
 import { recordClaudeSkills } from './skills.js';
 
 export type AgentName = 'claude' | 'codex';
@@ -80,6 +82,10 @@ export interface Chat {
   archived?: boolean;
   /** Claude 실행에 Chrome 제어(--chrome)를 켠다 */
   chrome?: boolean;
+  /** Codex 메시지를 Codex 앱으로 보내 앱이 답하게 한다(앱의 브라우저·컴퓨터 유즈를 쓸 수 있음) */
+  viaApp?: boolean;
+  /** 폴더 없이 시작한 대화(빈 작업 공간에서 작업) */
+  scratch?: boolean;
   items: ChatItem[];
 }
 
@@ -103,10 +109,15 @@ export interface ChatMeta {
   branch?: string;
   parentId?: string;
   archived?: boolean;
+  scratch?: boolean;
 }
 
 const CHAT_DIR = path.join(os.homedir(), '.ai-status', 'chats');
 const WORKTREE_DIR = path.join(os.homedir(), '.ai-status', 'worktrees');
+/** 폴더 없이 시작한 대화의 빈 작업 공간: ~/.ai-status/scratch/<날짜>/<대화ID> */
+const SCRATCH_DIR = path.join(os.homedir(), '.ai-status', 'scratch');
+/** 화면에서 "폴더 없이"를 고르면 오는 값 */
+export const SCRATCH = '__scratch__';
 export const AGENT_NAME: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' };
 
 const rid = () => crypto.randomBytes(4).toString('hex');
@@ -182,6 +193,23 @@ function claudeSessionHeldElsewhere(sessionId: string, ownPids: Set<number>): bo
   return false;
 }
 
+/** Codex 앱(ChatGPT 앱)의 앱 ID */
+const CODEX_APP_ID = 'com.openai.codex';
+
+/** 지금 맨 앞에 있는 앱의 ID와 종류(권한 없이 쓸 수 있는 lsappinfo로 읽는다). 종류: Foreground(창 있는 일반 앱)·UIElement(메뉴바 앱) */
+function frontApp(): Promise<{ id?: string; type?: string }> {
+  return new Promise((resolve) => {
+    execFile('lsappinfo', ['front'], { timeout: 3000 }, (e, asn) => {
+      const id = String(asn ?? '').trim();
+      if (e || !id) return resolve({});
+      execFile('lsappinfo', ['info', id], { timeout: 3000 }, (e2, out) => {
+        const s = String(out ?? '');
+        resolve(e2 ? {} : { id: s.match(/bundleID="([^"]+)"/)?.[1], type: s.match(/type="([^"]+)"/)?.[1] });
+      });
+    });
+  });
+}
+
 export function agentText(item: ChatItem): string {
   return (item.parts ?? []).flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n').trim();
 }
@@ -189,6 +217,8 @@ export function agentText(item: ChatItem): string {
 export class ChatManager extends EventEmitter {
   private chats = new Map<string, Chat>();
   private procs = new Map<string, ChildProcess>();
+  /** Codex 앱으로 보낸 턴: 세션 기록을 따라 읽는 중(멈출 때 쓰는 함수) */
+  private watchers = new Map<string, () => void>();
   private saveTimers = new Map<string, NodeJS.Timeout>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
 
@@ -227,13 +257,14 @@ export class ChatManager extends EventEmitter {
           agent: c.agent,
           lastAgent: last?.agent,
           agents: [...new Set(c.items.flatMap((i) => (i.kind === 'agent' && i.agent ? [i.agent] : [])))],
-          running: this.procs.has(c.id),
+          running: this.procs.has(c.id) || this.watchers.has(c.id),
           lastStatus: last?.status,
           preview: last ? summarize(agentText(last), 90) : lastUser?.text?.slice(0, 90),
           source: c.source,
           branch: c.branch,
           parentId: c.parentId,
           archived: c.archived,
+          scratch: c.scratch,
         };
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -244,7 +275,7 @@ export class ChatManager extends EventEmitter {
   }
 
   isRunning(id: string): boolean {
-    return this.procs.has(id);
+    return this.procs.has(id) || this.watchers.has(id);
   }
 
   /** 다른 앱 세션(Claude·Codex)과 이미 연결된 대화 */
@@ -290,7 +321,7 @@ export class ChatManager extends EventEmitter {
     this.emitItem(c, item, true);
   }
 
-  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean }): Chat {
+  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }): Chat {
     const id = `c${Date.now().toString(36)}${rid()}`;
     const c: Chat = {
       id,
@@ -303,7 +334,20 @@ export class ChatManager extends EventEmitter {
       permission: o.permission,
       items: [],
     };
-    if (o.worktree) this.makeWorktree(c, o.cwd);
+    if (o.cwd === SCRATCH) {
+      // 폴더 없이: 대화마다 빈 작업 공간을 만든다(git 저장소가 아니라 워크트리는 쓰지 않는다)
+      const day = new Date().toISOString().slice(0, 10);
+      c.cwd = path.join(SCRATCH_DIR, day, id);
+      fs.mkdirSync(c.cwd, { recursive: true });
+      c.project = '빈 작업 공간';
+      c.scratch = true;
+      c.items.push({
+        id: rid(),
+        kind: 'notice',
+        at: Date.now(),
+        text: `폴더 없이 시작한 대화예요. 빈 작업 공간(${c.cwd.replace(os.homedir(), '~')})에서 작업해요. 만든 파일은 여기에 남아요.`,
+      });
+    } else if (o.worktree) this.makeWorktree(c, o.cwd);
     this.chats.set(c.id, c);
     this.send(c.id, o);
     return c;
@@ -359,6 +403,9 @@ export class ChatManager extends EventEmitter {
       parentId,
       items: [],
     };
+    // 폴더 없이 시작한 대화는 git 저장소가 아니라 워크트리 없이 같은 작업 공간을 쓴다
+    if (parent.scratch) o = { ...o, worktree: false };
+    c.scratch = parent.scratch;
     if (o.worktree) this.makeWorktree(c, parent.cwd);
     else c.branch = parent.branch;
     const parentSession = o.agent === 'claude' ? parent.claudeSession : parent.codexThread;
@@ -467,7 +514,15 @@ export class ChatManager extends EventEmitter {
   remove(id: string, withWorktree = false) {
     this.stop(id);
     const c = this.chats.get(id);
-    if (c && withWorktree) this.removeWorktree(c);
+    if (c && withWorktree) {
+      // 워크트리 대화면 워크트리·브랜치를, 폴더 없이 시작한 대화면 빈 작업 공간 폴더를 함께 지운다
+      if (c.scratch && c.cwd.startsWith(SCRATCH_DIR + path.sep)) {
+        // 같은 작업 공간을 쓰는 다른 대화(하위 대화 등)가 있으면 폴더는 남긴다
+        const shared = [...this.chats.values()].some((o) => o.id !== id && o.cwd === c.cwd);
+        if (!shared) fs.rmSync(c.cwd, { recursive: true, force: true });
+      }
+      else this.removeWorktree(c);
+    }
     clearTimeout(this.saveTimers.get(id));
     this.saveTimers.delete(id);
     this.chats.delete(id);
@@ -475,14 +530,15 @@ export class ChatManager extends EventEmitter {
     this.emit('list');
   }
 
-  send(chatId: string, o: { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean }) {
+  send(chatId: string, o: { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean }) {
     const c = this.chats.get(chatId);
     if (!c) throw new Error('대화를 찾지 못했어요');
-    if (this.procs.has(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
+    if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
     c.agent = o.agent;
     c.permission = o.permission;
     if (o.model !== undefined) c.models = { ...c.models, [o.agent]: o.model || undefined };
     if (o.chrome !== undefined) c.chrome = o.chrome;
+    if (o.viaApp !== undefined) c.viaApp = o.viaApp;
     c.archived = false; // 보관한 대화에 다시 말하면 목록으로 꺼낸다
     // 화면에는 사용자가 쓴 말만, 에이전트에는 맥락을 붙인 지시문(prompt)을 보낸다
     this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text });
@@ -490,12 +546,13 @@ export class ChatManager extends EventEmitter {
   }
 
   /** 다른 에이전트에게 넘긴다: 리뷰 요청이면 읽기 전용으로 */
-  handoff(chatId: string, o: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean }) {
+  handoff(chatId: string, o: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) {
     const c = this.chats.get(chatId);
     if (!c) throw new Error('대화를 찾지 못했어요');
+    if (o.viaApp !== undefined) c.viaApp = o.viaApp;
     if (o.chrome !== undefined) c.chrome = o.chrome;
     if (o.model !== undefined) c.models = { ...c.models, [o.to]: o.model || undefined };
-    if (this.procs.has(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 넘겨 주세요.');
+    if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 넘겨 주세요.');
     const from: AgentName = o.to === 'claude' ? 'codex' : 'claude';
     const prompt = this.handoffPrompt(c, from, o.mode, o.note);
     const perm: Permission = o.mode === 'review' ? 'read' : o.permission;
@@ -541,6 +598,7 @@ export class ChatManager extends EventEmitter {
   stop(chatId: string) {
     const p = this.procs.get(chatId);
     if (p) p.kill('SIGTERM');
+    this.watchers.get(chatId)?.();
   }
 
   private run(c: Chat, agent: AgentName, prompt: string, perm: Permission) {
@@ -560,6 +618,10 @@ export class ChatManager extends EventEmitter {
     }
     const item: ChatItem = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: c.models?.[agent] };
     this.push(c, item);
+    if (agent === 'codex' && c.viaApp) {
+      void this.runViaCodexApp(c, item, prompt, perm);
+      return;
+    }
     const fail = (msg: string) => {
       item.status = 'error';
       item.error = msg;
@@ -659,6 +721,142 @@ export class ChatManager extends EventEmitter {
       this.emit('turnEnd', { chatId: c.id, item });
       this.reportToParent(c, item);
     });
+  }
+
+  /**
+   * Codex 앱으로 보내기: 메시지를 그 스레드의 대기열에 넣고(`codex queue`), 앱에서 그 대화를 뒤에서 열게 해
+   * (`open -g codex://threads/<ID>`) Codex 앱이 직접 답하게 한다. 앱이 남기는 세션 기록(rollout)을 따라 읽어 화면에 보여 준다.
+   * 앱의 브라우저·Chrome·컴퓨터 유즈를 그대로 쓸 수 있고, 원래 대화에 그대로 이어진다. 모델·권한은 앱 설정을 따른다.
+   */
+  private async runViaCodexApp(c: Chat, item: ChatItem, prompt: string, perm: Permission) {
+    const env = agentEnv();
+    // 되돌릴 앱: 창이 있는 일반 앱만(메뉴바 앱은 앞으로 나올 수 없다), Codex 앱 자신은 제외
+    const front = await frontApp();
+    const prev = front.type === 'Foreground' && front.id && front.id !== CODEX_APP_ID ? front.id : undefined;
+    const finish = (status: ChatItem['status'], error?: string) => {
+      this.watchers.delete(c.id);
+      if (item.status === 'running') item.status = status;
+      if (error) item.error = error;
+      item.endedAt = Date.now();
+      this.emitItem(c, item, true);
+      this.emit('list');
+      this.emit('turnEnd', { chatId: c.id, item });
+      this.reportToParent(c, item);
+    };
+    let stopped = false;
+    this.watchers.set(c.id, () => {
+      stopped = true;
+    });
+    this.emit('list');
+    const execCodex = (args: string[], cwd: string) =>
+      new Promise<{ code: number; out: string; err: string }>((resolve) => {
+        execFile('codex', args, { cwd, env, timeout: 300_000, maxBuffer: 20_000_000 }, (e, out, err) =>
+          resolve({ code: e ? ((e as any).code ?? 1) : 0, out: String(out), err: String(err) }),
+        ).stdin?.end();
+      });
+
+    // 1) 이어 갈 스레드가 없으면 먼저 짧게 하나 만든다(대기열은 이미 있는 스레드에만 넣을 수 있다)
+    if (!c.codexThread) {
+      item.parts!.push({ type: 'tool', label: 'Codex 앱에서 이어 갈 대화 만드는 중' });
+      this.emitItem(c, item);
+      const model = c.models?.codex ? ['-m', c.models.codex] : [];
+      const r = await execCodex(
+        ['exec', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${CODEX_SANDBOX[perm]}"`, ...model, '-C', c.cwd, '이 대화는 Pulse에서 시작했어요. 다음 메시지를 기다려 주세요. "준비됨"이라고만 답해 주세요.'],
+        c.cwd,
+      );
+      const id = r.out.match(/"thread_id"\s*:\s*"([^"]+)"/)?.[1];
+      if (!id) return finish('error', `대화를 만들지 못했어요: ${summarize(r.err || r.out, 200)}`);
+      c.codexThread = id;
+      this.touch(c);
+    }
+    if (stopped) return finish('stopped');
+    const thread = c.codexThread!;
+
+    // 2) 세션 기록을 지금 끝부분부터 따라 읽을 준비
+    const file = codexRollout(thread);
+    if (!file) return finish('error', 'Codex 세션 기록을 찾지 못했어요');
+    const follower = new JsonlFollower(file, 0);
+    follower.read();
+
+    // 3) 대기열에 넣고 4) 앱에서 그 대화를 뒤에서 연다(앞으로 가져오지 않음)
+    const q = await execCodex(['queue', '--thread', thread, '--message', prompt], c.cwd);
+    if (q.code !== 0) return finish('error', `Codex 앱 대기열에 넣지 못했어요: ${summarize(q.err || q.out, 200)}`);
+    item.parts = [{ type: 'tool', label: 'Codex 앱에 보냄 · 앱이 처리하길 기다리는 중' }];
+    this.emitItem(c, item);
+    // Codex 앱은 링크를 받으면 앞으로 나온다. 보내기 시작할 때 맨 앞이던 일반 앱(prev)을 15초 동안 지켜 되돌린다
+    execFile('open', ['-g', `codex://threads/${thread}`], { env });
+    if (prev) {
+      void (async () => {
+        let restored = 0;
+        for (let i = 0; i < 60 && restored < 2; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          if ((await frontApp()).id === CODEX_APP_ID) {
+            execFile('open', ['-b', prev], { env });
+            restored++;
+          }
+        }
+      })();
+    }
+
+    // 5) 기록을 따라 읽는다
+    let started = false;
+    const sentAt = Date.now();
+    const textAt = new Map<string, number>();
+    const timer = setInterval(() => {
+      if (stopped) {
+        clearInterval(timer);
+        return finish('stopped', 'Pulse에서는 따라 읽기만 멈췄어요. Codex 앱에서는 계속 진행될 수 있어요.');
+      }
+      for (const raw of follower.read()) {
+        const e = raw as any;
+        const p = e.payload ?? {};
+        if (e.type === 'event_msg' && p.type === 'task_started') {
+          started = true;
+          item.parts = [];
+        } else if (e.type === 'event_msg' && p.type === 'thread_settings_applied' && p.thread_settings?.model) {
+          item.model = p.thread_settings.model;
+        } else if (started && e.type === 'event_msg' && p.type === 'item_completed') {
+          const it = p.item ?? {};
+          if (it.type === 'AgentMessage') {
+            const text = (it.content ?? []).map((x: any) => x.text ?? '').join('');
+            if (text) {
+              const at = textAt.get(it.id);
+              if (at === undefined) {
+                item.parts!.push({ type: 'text', text });
+                textAt.set(it.id, item.parts!.length - 1);
+              } else (item.parts![at] as { type: 'text'; text: string }).text = text;
+            }
+          } else if (it.type === 'CommandExecution') {
+            const cmd = Array.isArray(it.command) ? it.command.join(' ') : String(it.command ?? '');
+            item.parts!.push({ type: 'tool', label: `exec  ${summarize(shellCmd(cmd), 160)}` });
+          } else if (it.type === 'McpToolCall') {
+            item.parts!.push({ type: 'tool', label: `${it.server ?? 'mcp'}  ${it.tool ?? ''}`.trim() });
+          }
+        } else if (started && e.type === 'response_item' && p.type === 'function_call') {
+          // 앱의 브라우저·컴퓨터 유즈 호출은 제목(title)이 붙어 있다
+          let title = '';
+          try {
+            title = JSON.parse(p.arguments ?? '{}').title ?? '';
+          } catch {
+            // 인자가 JSON이 아니면 이름만
+          }
+          item.parts!.push({ type: 'tool', label: title ? `${p.name}  ${title}` : describeCodexTool(p.name, p.arguments) });
+        } else if (started && e.type === 'event_msg' && p.type === 'task_complete') {
+          clearInterval(timer);
+          if (!agentText(item) && p.last_agent_message) item.parts!.push({ type: 'text', text: p.last_agent_message });
+          return finish('done');
+        } else if (started && e.type === 'event_msg' && p.type === 'turn_aborted') {
+          clearInterval(timer);
+          return finish('stopped', 'Codex 앱에서 멈췄어요');
+        }
+      }
+      if (started) this.emitItem(c, item);
+      // 10분이 지나도 앱이 시작하지 않으면 그만 기다린다
+      if (!started && Date.now() - sentAt > 600_000) {
+        clearInterval(timer);
+        finish('error', 'Codex 앱이 10분 동안 메시지를 처리하지 않았어요. Codex 앱에서 이 대화를 열어 확인해 주세요.');
+      }
+    }, 800);
   }
 
   /** 하위 대화의 답변이 끝나면 부모 대화에 결과 카드를 남긴다 */

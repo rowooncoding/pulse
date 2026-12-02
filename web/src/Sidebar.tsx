@@ -92,7 +92,9 @@ export function Sidebar(p: {
   const remove = async (c: ChatMeta) => {
     if (!confirm(`‘${c.title}’ 대화를 지울까요?\nClaude·Codex 쪽 세션 기록은 그대로 남아요.`)) return;
     // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
-    const withWt = Boolean(c.branch?.startsWith('ai-chat/')) && confirm(`워크트리 폴더와 브랜치 ${c.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
+    const withWt = c.scratch
+      ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
+      : Boolean(c.branch?.startsWith('ai-chat/')) && confirm(`워크트리 폴더와 브랜치 ${c.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
     try {
       await api.remove(c.id, withWt);
       p.onChatRemoved(c.id);

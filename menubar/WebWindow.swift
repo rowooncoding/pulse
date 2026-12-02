@@ -48,7 +48,8 @@ final class WebWindowController: NSObject, WKNavigationDelegate, WKUIDelegate, N
 
     private func build() {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        // 화면 설정(고른 모델·필터·접힘 등)이 앱을 다시 켜도 남도록 기본 저장소를 쓴다. 서버 토큰은 매번 주소로 새로 받는다
+        config.websiteDataStore = .default()
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self

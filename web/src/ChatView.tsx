@@ -20,6 +20,7 @@ export function ChatView(p: {
   const [perm, setPerm] = useState<Permission>(chat.permission);
   const [models, setModels] = useState<Partial<Record<AgentName, string>>>(chat.models ?? {});
   const [chrome, setChrome] = useState(Boolean(chat.chrome));
+  const [viaApp, setViaApp] = useState(Boolean(chat.viaApp));
   const [menu, setMenu] = useState(false);
   // 하위 대화 만들기 창
   const [childOpen, setChildOpen] = useState(false);
@@ -68,7 +69,7 @@ export function ChatView(p: {
   const handoff = async (mode: HandoffMode) => {
     setMenu(false);
     try {
-      await api.handoff(chat.id, { to: other, mode, note, permission: perm, model: models[other] ?? '', chrome });
+      await api.handoff(chat.id, { to: other, mode, note, permission: perm, model: models[other] ?? '', chrome, viaApp });
       setAgent(other);
       setNote('');
       stick.current = true;
@@ -207,7 +208,9 @@ export function ChatView(p: {
             onClick={async () => {
               if (!confirm('이 대화를 목록에서 지울까요? Claude·Codex 쪽 세션 기록은 그대로 남아요.')) return;
               // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
-              const withWt = Boolean(chat.branch) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
+              const withWt = chat.scratch
+                ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
+                : Boolean(chat.branch) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
               await api.remove(chat.id, withWt);
               p.onDeleted();
             }}
@@ -241,6 +244,8 @@ export function ChatView(p: {
           modelOptions={p.models}
           chrome={chrome}
           onChrome={setChrome}
+          viaApp={viaApp}
+          onViaApp={setViaApp}
           agent={agent}
           onAgent={setAgent}
           permission={perm}
@@ -251,7 +256,7 @@ export function ChatView(p: {
           onSend={async (text) => {
             try {
               stick.current = true;
-              await api.send(chat.id, { agent, permission: perm, text, model: models[agent] ?? '', chrome });
+              await api.send(chat.id, { agent, permission: perm, text, model: models[agent] ?? '', chrome, viaApp });
             } catch (e) {
               p.notify((e as Error).message);
               throw e;

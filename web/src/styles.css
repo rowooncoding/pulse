@@ -790,3 +790,10 @@ select.perm.read { color: var(--text-2); }
 .chrome-sw .switch.on { color: #fde68a; border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.08); box-shadow: 0 0 14px -6px rgba(251, 191, 36, 0.7); }
 .chrome-sw .switch.on .switch-track { background: conic-gradient(from 210deg, #ea4335, #fbbc05, #34a853, #4285f4, #ea4335); }
 .chrome-sw.on.full .switch, .chrome-sw.on.edit .switch { border-color: rgba(251, 113, 133, 0.45); }
+/* Codex 앱으로 보내기 스위치 */
+.app-sw .switch.on { color: #8ae8da; border-color: rgba(45, 212, 191, 0.5); background: rgba(45, 212, 191, 0.08); box-shadow: 0 0 14px -6px rgba(45, 212, 191, 0.7); }
+.app-sw .switch.on .switch-track { background: linear-gradient(90deg, #2dd4bf, #60a5fa); }
+/* 폴더 없이 */
+.scratch-ico { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 11px; color: #c4b5fd; background: rgba(139, 92, 246, 0.16); }
+.dd.scratch .dd-trigger { color: #c4b5fd; border-color: rgba(139, 92, 246, 0.4); }
+.scratch-note { color: #b8a9f5; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }

@@ -45,6 +45,8 @@ export interface Chat {
   parentId?: string;
   models?: Partial<Record<AgentName, string>>;
   chrome?: boolean;
+  viaApp?: boolean;
+  scratch?: boolean;
   items: ChatItem[];
   running?: boolean;
 }
@@ -65,6 +67,7 @@ export interface ChatMeta {
   branch?: string;
   parentId?: string;
   archived?: boolean;
+  scratch?: boolean;
 }
 
 export interface Session {
@@ -186,9 +189,9 @@ export const api = {
   models: () => call<ModelOptions>('GET', '/api/models'),
   usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
-  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
-  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean }) => call('POST', `/api/chats/${id}/send`, b),
-  handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean }) =>
+  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
+  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean; viaApp?: boolean }) => call('POST', `/api/chats/${id}/send`, b),
+  handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) =>
     call('POST', `/api/chats/${id}/handoff`, b),
   stop: (id: string) => call('POST', `/api/chats/${id}/stop`, {}),
   spawn: (id: string, b: { agent: AgentName; permission: Permission; text: string; worktree: boolean; model?: string; chrome?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/spawn`, b),
@@ -218,6 +221,9 @@ export function connectEvents(handlers: {
   es.onerror = () => handlers.connected(false);
   return () => es.close();
 }
+
+/** 새 채팅에서 "폴더 없이"를 고른 값(서버가 빈 작업 공간을 만든다) */
+export const SCRATCH = '__scratch__';
 
 export const AGENT_LABEL: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' };
 export const PERM_LABEL: Record<Permission, string> = { read: '읽기 전용', edit: '수정 허용', full: '전체 허용' };

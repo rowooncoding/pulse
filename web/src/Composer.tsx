@@ -32,6 +32,9 @@ export function Composer(p: {
   /** Claude 실행에 Chrome 제어를 켤지 */
   chrome?: boolean;
   onChrome?: (v: boolean) => void;
+  /** Codex 메시지를 Codex 앱으로 보낼지 */
+  viaApp?: boolean;
+  onViaApp?: (v: boolean) => void;
 }) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -201,6 +204,16 @@ export function Composer(p: {
           />
         )}
         <Dropdown label="권한" value={p.permission} options={PERM_OPTIONS} onChange={p.onPermission} width={320} title={PERM_HELP[p.permission]} />
+        {p.agent === 'codex' && p.onViaApp && (
+          <span className={`app-sw ${p.viaApp ? 'on' : ''}`}>
+            <Switch
+              checked={Boolean(p.viaApp)}
+              onChange={p.onViaApp}
+              label="Codex 앱으로"
+              title="켜면 이 메시지를 Codex 앱이 직접 답해요. 앱의 브라우저·Chrome·컴퓨터 유즈를 쓸 수 있고, Codex 앱의 같은 대화에 그대로 남아요. 모델·권한은 Codex 앱 설정을 따라요."
+            />
+          </span>
+        )}
         {p.agent === 'claude' && p.onChrome && (
           <span className={`chrome-sw ${p.chrome ? 'on' : ''} ${p.permission}`}>
             <Switch

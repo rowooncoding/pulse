@@ -28,7 +28,7 @@ function claudeTranscript(id: string, cwd: string): string | undefined {
   return undefined;
 }
 
-function codexRollout(id: string): string | undefined {
+export function codexRollout(id: string): string | undefined {
   const found: { p: string; m: number }[] = [];
   const walk = (dir: string) => {
     let entries: fs.Dirent[];
