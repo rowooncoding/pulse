@@ -1026,7 +1026,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 [data-theme='xmas'] { --fade-rgb: 30, 28, 30; }
 .chat-main { position: relative; }
 .chat-main > .messages .messages-inner { padding-bottom: calc(var(--composer-h, 140px) + 16px); }
-.chat-main > .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 84px 24px 22px; pointer-events: none; }
+.chat-main > .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 84px calc(24px + var(--sbw, 0px)) 22px 24px; pointer-events: none; }
 .chat-main > .composer-wrap > * { pointer-events: auto; position: relative; }
 .chat-main > .composer-wrap::before {
   content: '';
@@ -1045,6 +1045,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 .messages { display: flex; flex-direction: column; }
 .messages-inner { flex: 1 0 auto; width: 100%; }
 [data-theme='xmas'] .chat-main > .messages .messages-inner {
+  /* 판이 입력창(800px)을 양옆 16px씩 감싸도록 넓히고, 글은 안쪽 여백으로 입력창과 같은 줄에 맞춘다 */
+  max-width: 832px;
+  padding-left: 40px;
+  padding-right: 40px;
   margin-bottom: 0;
   border-radius: 18px 18px 0 0;
   /* 판은 바닥까지 이어지되, 입력창 뒤(아래 여백)에서는 서서히 사라져 흐려진 배경 그림이 보이게 */

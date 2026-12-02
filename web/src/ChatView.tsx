@@ -107,10 +107,13 @@ export function ChatView(p: {
 
   useEffect(() => setTitle(p.meta?.title ?? chat.title), [p.meta?.title, chat.title]);
 
+  // 스크롤 막대 너비: 메시지 영역은 그만큼 좁아져 가운데가 왼쪽으로 옮겨 간다. 입력창도 같은 만큼 비켜 가운데를 맞춘다
+  const [sbw, setSbw] = useState(0);
   // 맨 아래를 보고 있을 때만 새 글을 따라 내려간다
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el) setSbw(el.offsetWidth - el.clientWidth);
   });
 
   const handoff = async (mode: HandoffMode) => {
@@ -304,7 +307,7 @@ export function ChatView(p: {
       </header>
 
       <div className="chat-split" ref={split}>
-      <div className="chat-main" style={{ '--composer-h': `${composerH}px` } as CSSProperties}>
+      <div className="chat-main" style={{ '--composer-h': `${composerH}px`, '--sbw': `${sbw}px` } as CSSProperties}>
       <div
         className="messages"
         ref={scroller}
