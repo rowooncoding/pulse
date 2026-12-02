@@ -255,6 +255,8 @@ export class ChatManager extends EventEmitter {
   private procs = new Map<string, ChildProcess>();
   /** 실행 중인 Claude 턴에 말을 끼워 넣는 함수(표준 입력이 열려 있는 동안) */
   private inputs = new Map<string, { agent: AgentName; inject: (text: string) => void }>();
+  /** 사용자가 멈춘 프로세스. Claude CLI는 멈춤 신호를 받으면 스스로 종료 코드 143으로 끝나서, 신호만 보고는 '멈춤'인지 알 수 없다 */
+  private stopped = new WeakSet<ChildProcess>();
   /** Codex 앱으로 보낸 턴: 세션 기록을 따라 읽는 중(멈출 때 쓰는 함수) */
   private watchers = new Map<string, () => void>();
   private saveTimers = new Map<string, NodeJS.Timeout>();
@@ -721,9 +723,16 @@ export class ChatManager extends EventEmitter {
       this.remove(c.id);
       c = undefined;
     }
+    // 본 대화가 답변 중이면, 갈라 온 세션에는 그 답변이 아직 다 담기지 않았을 수 있다 — 지금까지 쓴 답변을 붙여 보낸다
+    const live = this.isRunning(parentId) ? [...parent.items].reverse().find((i) => i.kind === 'agent' && i.status === 'running') : undefined;
+    // 글과 도구 사용을 순서대로 적는다(아직 글 없이 도구만 쓰는 중이어도 무엇을 하는지 알 수 있게)
+    const liveText = live ? (live.parts ?? []).map((x) => (x.type === 'text' ? x.text : `· 도구: ${x.label}`)).join('\n').trim() : '';
+    const liveNote = liveText
+      ? ['', `[참고: 본 대화는 지금 답변 중이에요. 아직 끝나지 않은 답변(글·도구 사용)의 ${liveText.length > 3000 ? '끝부분' : '내용'}이에요]`, liveText.length > 3000 ? `…${liveText.slice(-3000)}` : liveText]
+      : [];
     if (c) {
       if (this.isRunning(c.id)) this.sendNow(c.id, { agent: o.agent, text: o.text, permission: 'read', model: o.model });
-      else this.send(c.id, { agent: o.agent, text: o.text, permission: 'read', model: o.model });
+      else this.send(c.id, { agent: o.agent, text: o.text, permission: 'read', model: o.model, prompt: liveNote.length ? [o.text, ...liveNote].join('\n') : undefined });
       return c;
     }
     const id = `c${Date.now().toString(36)}${rid()}`;
@@ -749,12 +758,13 @@ export class ChatManager extends EventEmitter {
     this.touch(parent);
     this.chats.set(id, c);
     const head = '[사이드 채팅 — 본 대화와 따로 묻는 질문이에요. 파일은 고치지 말고 질문에만 답해 주세요]';
-    let prompt = `${head}\n\n${o.text}`;
+    let prompt = [head, '', o.text, ...liveNote].join('\n');
     if (!session) {
       // 이 에이전트의 세션이 아직 없으면 본 대화의 최근 내용을 붙여 보낸다
       const users = parent.items.filter((i) => i.kind === 'user').slice(-3).map((i) => `- ${i.text}`);
-      const last = [...parent.items].reverse().find((i) => i.kind === 'agent');
-      prompt = [head, '', '본 대화의 최근 요청:', users.join('\n') || '(없음)', '', '본 대화의 마지막 답변:', last ? agentText(last).slice(0, 4000) || '(글 없음)' : '(없음)', '', '질문:', o.text].join('\n');
+      // 진행 중인 답변은 아래 liveNote로 붙이므로, 여기서는 끝난 답변 중 마지막 것을 쓴다
+      const last = [...parent.items].reverse().find((i) => i.kind === 'agent' && i.status !== 'running');
+      prompt = [head, '', '본 대화의 최근 요청:', users.join('\n') || '(없음)', '', '본 대화의 마지막 답변:', last ? agentText(last).slice(0, 4000) || '(글 없음)' : '(없음)', ...liveNote, '', '질문:', o.text].join('\n');
     }
     this.send(id, { agent: o.agent, text: o.text, permission: 'read', model: o.model ?? parent.models?.[o.agent], prompt });
     return c;
@@ -812,7 +822,10 @@ export class ChatManager extends EventEmitter {
 
   stop(chatId: string) {
     const p = this.procs.get(chatId);
-    if (p) p.kill('SIGTERM');
+    if (p) {
+      this.stopped.add(p);
+      p.kill('SIGTERM');
+    }
     this.watchers.get(chatId)?.();
   }
 
@@ -956,7 +969,7 @@ export class ChatManager extends EventEmitter {
       this.inputs.delete(c.id);
       const item = cur.item;
       if (item.status === 'running') {
-        if (signal) item.status = 'stopped';
+        if (signal || this.stopped.has(child)) item.status = 'stopped';
         else if (code === 0) item.status = 'done';
         else {
           item.status = 'error';

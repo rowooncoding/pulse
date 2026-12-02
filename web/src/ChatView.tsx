@@ -103,6 +103,15 @@ export function ChatView(p: {
 
   // 다른 앱에서 아직 실행 중인 세션이면 보기만 한다(두 곳에서 동시에 쓰면 기록이 꼬인다)
   const sourceSession = chat.source ? p.state.sessions.find((s) => s.tool === chat.source!.tool && s.id === chat.source!.id) : undefined;
+  // 답변이 멈췄거나 오류로 끝났으면 걸어 둔 말을 자동으로 보내지 않는다 — 그 이유를 입력창에 보여 준다
+  const queuePaused =
+    !running && (p.meta?.queue?.length ?? 0) > 0
+      ? lastAgentItem?.status === 'error'
+        ? '답변이 오류로 끝나서 걸어 둔 말을 보내지 않고 기다려요'
+        : lastAgentItem?.status === 'stopped'
+          ? '답변을 멈춰서 걸어 둔 말을 보내지 않고 기다려요'
+          : '걸어 둔 말이 아직 보내지지 않았어요'
+      : undefined;
   const busyElsewhere = !running && sourceSession && (sourceSession.state === 'running' || sourceSession.state === 'waiting');
 
   useEffect(() => setTitle(p.meta?.title ?? chat.title), [p.meta?.title, chat.title]);
@@ -342,6 +351,7 @@ export function ChatView(p: {
           onStop={() => api.stop(chat.id).catch((e) => p.notify(e.message))}
           disabledReason={busyElsewhere ? '원래 앱에서 실행 중이라 보기만 할 수 있어요' : undefined}
           queue={p.meta?.queue}
+          queuePaused={queuePaused}
           onUnqueue={(id, send) => {
             if (send) stick.current = true;
             api.unqueue(chat.id, id, send).catch((e) => p.notify(e.message));

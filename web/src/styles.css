@@ -1065,6 +1065,10 @@ kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
 .queue { list-style: none; margin: 0 0 8px; padding: 0 0 8px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08); }
 .queue-item { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); font-size: 12.5px; animation: fadeThrough 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
 .queue-ico { color: var(--text-3); font-size: 11px; }
+.queue-paused { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 10px; background: rgba(245, 180, 70, 0.08); border: 1px solid rgba(245, 180, 70, 0.18); font-size: 12px; }
+.queue-paused .queue-text { color: var(--text-2); white-space: normal; }
+.queue-paused-ico { color: #f0b450; font-size: 11px; }
+.queue-btn.resume { color: #f0b450; font-weight: 600; }
 .queue-item.claude .queue-ico { color: var(--claude); }
 .queue-item.codex .queue-ico { color: var(--codex); }
 .queue-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }

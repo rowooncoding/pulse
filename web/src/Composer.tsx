@@ -22,6 +22,8 @@ export function Composer(p: {
   /** 답변이 끝나면 보낼 말 목록과 빼기·바로 보내기 */
   queue?: QueuedMsg[];
   onUnqueue?: (id: string, send: boolean) => void;
+  /** 대기열이 자동으로 나가지 않고 멈춰 있는 이유(답변을 멈춤·오류 등) */
+  queuePaused?: string;
   onStop?: () => void;
   disabledReason?: string;
   placeholder?: string;
@@ -121,6 +123,17 @@ export function Composer(p: {
     <div className={`composer ${p.agent} ${p.running ? 'running' : ''}`}>
       {p.queue && p.queue.length > 0 && (
         <ul className="queue" aria-label="답변이 끝나면 보낼 말">
+          {p.queuePaused && (
+            <li className="queue-paused" role="status">
+              <span className="queue-paused-ico" aria-hidden>
+                ⏸
+              </span>
+              <span className="queue-text">{p.queuePaused}</span>
+              <button className="queue-btn resume" title="맨 앞의 말부터 다시 차례로 보내요" onClick={() => p.onUnqueue?.(p.queue![0].id, true)}>
+                이어서 보내기
+              </button>
+            </li>
+          )}
           {p.queue.map((q) => (
             <li key={q.id} className={`queue-item ${q.agent}`}>
               <span className="queue-ico" aria-hidden>
@@ -129,7 +142,7 @@ export function Composer(p: {
               <span className="queue-text" title={q.text}>
                 {q.text}
               </span>
-              <span className="queue-when">{q.now ? '곧 보냄' : p.running ? '끝나면 보냄' : '대기 중'}</span>
+              <span className="queue-when">{q.now ? '곧 보냄' : p.running ? '끝나면 보냄' : p.queuePaused ? '멈춤' : '대기 중'}</span>
               <button className="queue-btn" title="기다리지 않고 지금 보내기" onClick={() => p.onUnqueue?.(q.id, true)}>
                 지금 보내기
               </button>
