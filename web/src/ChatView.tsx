@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { AGENT_LABEL, api, type AgentName, type Chat, type ChatMeta, type HandoffMode, type ModelOptions, type Permission, type State } from './api';
 import { Composer } from './Composer';
 import { Message } from './Message';
@@ -63,6 +63,16 @@ export function ChatView(p: {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
+  // 입력창은 대화 위에 떠 있다: 그 높이만큼 대화 아래쪽에 여백을 줘서 마지막 글이 가려지지 않게
+  const composerRef = useRef<HTMLDivElement>(null);
+  const [composerH, setComposerH] = useState(140);
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setComposerH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [note, setNote] = useState('');
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(chat.title);
@@ -256,7 +266,7 @@ export function ChatView(p: {
       </header>
 
       <div className="chat-split" ref={split}>
-      <div className="chat-main">
+      <div className="chat-main" style={{ '--composer-h': `${composerH}px` } as CSSProperties}>
       <div
         className="messages"
         ref={scroller}
@@ -272,7 +282,7 @@ export function ChatView(p: {
         </div>
       </div>
 
-      <div className="composer-wrap">
+      <div className="composer-wrap" ref={composerRef}>
         {busyElsewhere && <div className="banner">이 세션은 원래 앱에서 아직 실행 중이에요. 끝나면 여기서 이어서 말할 수 있어요.</div>}
         <Composer
           cwd={chat.cwd}
