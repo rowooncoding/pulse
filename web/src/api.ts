@@ -236,6 +236,8 @@ export const api = {
   unqueue: (id: string, qid: string, send = false) => call('POST', `/api/chats/${id}/unqueue`, { qid, send }),
   side: (id: string, b: { agent: AgentName; text: string; model?: string; fresh?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/side`, b),
   sideReset: (id: string) => call('POST', `/api/chats/${id}/sidereset`, {}),
+  /** 이 대화를 Claude·Codex 앱에서 연다(앱에서 이어 가기) */
+  openInApp: (id: string, agent: AgentName) => call('POST', `/api/chats/${id}/openapp`, { agent }),
   handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) =>
     call('POST', `/api/chats/${id}/handoff`, b),
   stop: (id: string) => call('POST', `/api/chats/${id}/stop`, {}),

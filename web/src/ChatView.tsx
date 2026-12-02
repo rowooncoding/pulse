@@ -29,6 +29,7 @@ export function ChatView(p: {
   const [menu, setMenu] = useState(false);
   // 하위 대화 만들기 창
   const [childOpen, setChildOpen] = useState(false);
+  const [more, setMore] = useState(false);
   const [childText, setChildText] = useState('');
   const [childAgent, setChildAgent] = useState<AgentName>(chat.agent);
   const [childWt, setChildWt] = useState(() => localStorage.getItem('child-worktree') !== '0');
@@ -103,6 +104,20 @@ export function ChatView(p: {
 
   // 다른 앱에서 아직 실행 중인 세션이면 보기만 한다(두 곳에서 동시에 쓰면 기록이 꼬인다)
   const sourceSession = chat.source ? p.state.sessions.find((s) => s.tool === chat.source!.tool && s.id === chat.source!.id) : undefined;
+  // 앱에서 열기: 이 대화에 세션이 있는 에이전트만(마지막에 답한 에이전트를 먼저)
+  const appTargets = (['claude', 'codex'] as AgentName[])
+    .filter((a) => (a === 'claude' ? chat.claudeSession : chat.codexThread))
+    .sort((a) => (a === lastAgent ? -1 : 1));
+  const openApp = async (a: AgentName) => {
+    setMore(false);
+    try {
+      await api.openInApp(chat.id, a);
+      p.notify(`${a === 'claude' ? 'Claude' : 'Codex'} 앱에서 열었어요`);
+    } catch (e) {
+      p.notify((e as Error).message);
+    }
+  };
+
   // 답변이 멈췄거나 오류로 끝났으면 걸어 둔 말을 자동으로 보내지 않는다 — 그 이유를 입력창에 보여 준다
   const queuePaused =
     !running && (p.meta?.queue?.length ?? 0) > 0
@@ -155,92 +170,188 @@ export function ChatView(p: {
     <div className="chat">
       <header className={`chat-head ${lastAgent}`}>
         <div className="chat-title">
-          {chat.parentId && (
-            <button className="parent-link" onClick={() => p.onOpenChat(chat.parentId!)} title="부모 대화로 가기">
-              ↰ {p.parentTitle ?? '부모 대화'}
+          {/* 1줄: 제목 */}
+          <div className="title-line">
+            {chat.parentId && (
+              <button className="parent-link" onClick={() => p.onOpenChat(chat.parentId!)} title="부모 대화로 가기">
+                ↰ {p.parentTitle ?? '부모 대화'}
+              </button>
+            )}
+            {editing ? (
+              <input
+                autoFocus
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={() => {
+                  setEditing(false);
+                  void api.rename(chat.id, title);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
+                }}
+              />
+            ) : (
+              <h2 onDoubleClick={() => setEditing(true)} title="두 번 눌러 이름 바꾸기">
+                {title}
+              </h2>
+            )}
+          </div>
+          {/* 2줄: 폴더 · 브랜치 · 에이전트(작게) */}
+          <div className="head-meta">
+            <button className="meta-item path" onClick={() => api.reveal(chat.cwd).catch((e) => p.notify(e.message))} title={`${chat.cwd}\n눌러서 폴더 열기`}>
+              {chat.project}
             </button>
-          )}
-          {editing ? (
-            <input
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => {
-                setEditing(false);
-                void api.rename(chat.id, title);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
-              }}
-            />
-          ) : (
-            <h2 onDoubleClick={() => setEditing(true)} title="두 번 눌러 이름 바꾸기">
-              {title}
-            </h2>
-          )}
-          <button className="path" onClick={() => api.reveal(chat.cwd).catch((e) => p.notify(e.message))} title={`${chat.cwd}\n눌러서 폴더 열기`}>
-            📁 {chat.project}
-          </button>
-          {chat.branch && (
-            <span className="wt-chip" title={`워크트리 ${chat.cwd}\n원래 저장소 ${chat.repo}`}>
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
-                <circle cx="4" cy="3.5" r="1.6" />
-                <circle cx="4" cy="12.5" r="1.6" />
-                <circle cx="12" cy="6" r="1.6" />
-                <path d="M4 5.1v5.8M12 7.6c0 2.4-3 2.6-6.6 4" />
-              </svg>
-              {chat.branch}
-            </span>
-          )}
-          <span className="head-agents">
+            {chat.branch && (
+              <span className="meta-item branch" title={`워크트리 ${chat.cwd}\n원래 저장소 ${chat.repo}\n브랜치 ${chat.branch}`}>
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+                  <circle cx="4" cy="3.5" r="1.6" />
+                  <circle cx="4" cy="12.5" r="1.6" />
+                  <circle cx="12" cy="6" r="1.6" />
+                  <path d="M4 5.1v5.8M12 7.6c0 2.4-3 2.6-6.6 4" />
+                </svg>
+                {chat.branch}
+              </span>
+            )}
             {(usedAgents.length ? usedAgents : [chat.agent]).map((a) => (
               <span
                 key={a}
-                className={`head-agent ${a} ${a === lastAgent ? 'cur' : ''}`}
-                title={a === 'claude' ? `Claude Code 세션 ${chat.claudeSession ?? '(아직 없음)'}` : `Codex 스레드 ${chat.codexThread ?? '(아직 없음)'}`}
+                className={`meta-item head-agent ${a} ${a === lastAgent ? 'cur' : ''}`}
+                title={`${a === 'claude' ? `Claude Code 세션 ${chat.claudeSession ?? '(아직 없음)'}` : `Codex 스레드 ${chat.codexThread ?? '(아직 없음)'}`}${a === lastAgent ? `\n${running ? '지금 답변 중' : '마지막으로 답한 에이전트'}` : ''}`}
               >
                 <AgentIcon agent={a} size="sm" live={running && lastAgentItem?.status === 'running' && a === lastAgent} />
                 {AGENT_LABEL[a]}
-                {a === lastAgent && <em>{running ? '답변 중' : '마지막 답변'}</em>}
+                {a === lastAgent && running && <em>답변 중</em>}
               </span>
             ))}
-            {chat.source && <span className="from-app">{chat.source.tool === 'claude' ? 'Claude' : 'Codex'} 앱에서 가져옴</span>}
-          </span>
+            {chat.source && <span className="meta-item">{chat.source.tool === 'claude' ? 'Claude' : 'Codex'} 앱에서 가져옴</span>}
+          </div>
         </div>
         <div className="head-actions">
-          <button
-            className={`btn ghost panel-btn ${panel === 'side' ? 'on' : ''}`}
-            onClick={() => togglePanel('side')}
-            title="본 대화는 그대로 두고 따로 물어보기(본 대화 내용을 알고 답해요)"
-            aria-pressed={panel === 'side'}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <path d="M2.5 3.5h7a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H6l-2.5 2v-2h-1A1.5 1.5 0 0 1 1 9V5a1.5 1.5 0 0 1 1.5-1.5Z" />
-              <path d="M13 6.5h.5A1.5 1.5 0 0 1 15 8v3.5a1.5 1.5 0 0 1-1.5 1.5H13v1.5L11 13" />
-            </svg>
-            사이드 채팅
-          </button>
-          <button
-            className={`btn ghost panel-btn ${panel === 'work' ? 'on' : ''}`}
-            onClick={() => togglePanel('work')}
-            title="오른쪽에 브랜치 상태와 바뀐 코드 보기"
-            aria-pressed={panel === 'work'}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
-              <path d="M10 2.75v10.5" />
-            </svg>
-            작업 상태
-          </button>
-          {sourceSession && (
-            <button className="btn ghost" onClick={() => api.focusSession(sourceSession.key).catch((e) => p.notify(e.message))}>
-              원래 앱에서 열기 ↗
+          {/* 오른쪽 패널 켜기: 아이콘만(이름은 툴팁) */}
+          <div className="panel-toggles" role="group" aria-label="오른쪽 패널">
+            <button
+              className={`head-icon ${panel === 'side' ? 'on' : ''}`}
+              onClick={() => togglePanel('side')}
+              title="사이드 채팅 — 본 대화는 그대로 두고 따로 물어보기"
+              aria-label="사이드 채팅"
+              aria-pressed={panel === 'side'}
+            >
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M2.5 3.5h7a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H6l-2.5 2v-2h-1A1.5 1.5 0 0 1 1 9V5a1.5 1.5 0 0 1 1.5-1.5Z" />
+                <path d="M13 6.5h.5A1.5 1.5 0 0 1 15 8v3.5a1.5 1.5 0 0 1-1.5 1.5H13v1.5L11 13" />
+              </svg>
             </button>
-          )}
+            <button
+              className={`head-icon ${panel === 'work' ? 'on' : ''}`}
+              onClick={() => togglePanel('work')}
+              title="작업 상태 — 브랜치 상태와 바뀐 코드 보기"
+              aria-label="작업 상태"
+              aria-pressed={panel === 'work'}
+            >
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+                <path d="M10 2.75v10.5" />
+              </svg>
+            </button>
+          </div>
           <div className="handoff">
-            <button className="btn ghost child-btn" onClick={() => setChildOpen((v) => !v)} title="이 대화에서 갈라진 하위 대화를 만들어 일을 나눠 맡겨요">
-              ⑂ 하위 대화
+            <button className={`btn handoff-btn ${other}`} disabled={running || !hasAgentReply || Boolean(busyElsewhere)} onClick={() => setMenu((v) => !v)} title={!hasAgentReply ? '답변이 하나 이상 있어야 넘길 수 있어요' : ''}>
+              ⇄ {AGENT_LABEL[other]}에게 넘기기 ▾
             </button>
+            {menu && (
+              <div className="menu" onMouseLeave={() => setMenu(false)}>
+                <div className="menu-head">
+                  {AGENT_LABEL[lastAgent]} → <b className={other}>{AGENT_LABEL[other]}</b>
+                </div>
+                <textarea className="menu-note" placeholder="덧붙일 말(선택) — 예: 에러 처리 위주로 봐 줘" value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
+                <button className="menu-item" onClick={() => void handoff('review')}>
+                  <b>리뷰 요청</b>
+                  <span>바뀐 내용을 읽기 전용으로 검토하고 고칠 점을 정리해요</span>
+                </button>
+                <button className="menu-item" onClick={() => void handoff('continue')}>
+                  <b>이어서 작업</b>
+                  <span>지금까지의 요청과 결과를 넘겨받아 남은 작업을 계속해요 ({perm === 'read' ? '읽기 전용' : perm === 'edit' ? '수정 허용' : '전체 허용'})</span>
+                </button>
+              </div>
+            )}
+          </div>
+          {/* 더 보기: 앱에서 열기 · 하위 대화 · 지우기 */}
+          <div className="handoff">
+            <button
+              className={`head-icon ${more || childOpen ? 'on' : ''}`}
+              onClick={() => {
+                setChildOpen(false);
+                setMore((v) => !v);
+              }}
+              title="더 보기"
+              aria-label="더 보기"
+              aria-expanded={more}
+            >
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden>
+                <circle cx="3.5" cy="8" r="1.3" />
+                <circle cx="8" cy="8" r="1.3" />
+                <circle cx="12.5" cy="8" r="1.3" />
+              </svg>
+            </button>
+            {more && (
+              <div className="menu more-menu" onMouseLeave={() => setMore(false)} onKeyDown={(e) => e.key === 'Escape' && setMore(false)}>
+                {sourceSession ? (
+                  <button
+                    className="menu-row"
+                    onClick={() => {
+                      setMore(false);
+                      api.focusSession(sourceSession.key).catch((e) => p.notify(e.message));
+                    }}
+                  >
+                    <span className="menu-ico">↗</span>원래 앱에서 열기
+                  </button>
+                ) : (
+                  appTargets.map((a) => (
+                    <button
+                      key={a}
+                      className="menu-row"
+                      disabled={running}
+                      title={running ? '답변이 끝나거나 멈춘 뒤에 열 수 있어요(두 곳에서 동시에 이어 가면 기록이 꼬여요)' : '앱에서 이 대화를 이어 가요. 연 뒤 여기서 다시 보내면 대화를 갈라(fork) 따로 이어 가요.'}
+                      onClick={() => void openApp(a)}
+                    >
+                      <span className="menu-ico"><AgentIcon agent={a} size="sm" /></span>
+                      {a === 'claude' ? 'Claude 앱' : 'Codex 앱'}에서 열기
+                      <span className="menu-hint">↗</span>
+                    </button>
+                  ))
+                )}
+                <button
+                  className="menu-row"
+                  title="이 대화에서 갈라진 하위 대화를 만들어 일을 나눠 맡겨요"
+                  onClick={() => {
+                    setMore(false);
+                    setChildOpen(true);
+                  }}
+                >
+                  <span className="menu-ico">⑂</span>하위 대화 만들기…
+                </button>
+                <div className="menu-sep" />
+                <button
+                  className="menu-row danger"
+                  title="이 대화 지우기(에이전트 세션 기록은 남아요)"
+                  onClick={async () => {
+                    setMore(false);
+              if (!confirm('이 대화를 목록에서 지울까요? Claude·Codex 쪽 세션 기록은 그대로 남아요.')) return;
+              // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
+              const withWt = chat.scratch
+                ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
+                : Boolean(p.meta?.worktree) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
+              await api.remove(chat.id, withWt);
+              p.onDeleted();
+            }}
+                >
+                  <span className="menu-ico">
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M2.5 4h11" /><path d="M6 4V2.5h4V4" /><path d="M3.75 4l.7 9a1 1 0 0 0 1 .9h5.1a1 1 0 0 0 1-.9l.7-9" /></svg>
+                  </span>
+                  대화 지우기
+                </button>
+              </div>
+            )}
             {childOpen && (
               <div className="menu child-menu" onKeyDown={(e) => e.key === 'Escape' && setChildOpen(false)}>
                 <div className="menu-head">하위 대화 만들기 · 끝나면 이 대화에 결과가 와요</div>
@@ -276,42 +387,6 @@ export function ChatView(p: {
               </div>
             )}
           </div>
-          <div className="handoff">
-            <button className={`btn handoff-btn ${other}`} disabled={running || !hasAgentReply || Boolean(busyElsewhere)} onClick={() => setMenu((v) => !v)} title={!hasAgentReply ? '답변이 하나 이상 있어야 넘길 수 있어요' : ''}>
-              ⇄ {AGENT_LABEL[other]}에게 넘기기 ▾
-            </button>
-            {menu && (
-              <div className="menu" onMouseLeave={() => setMenu(false)}>
-                <div className="menu-head">
-                  {AGENT_LABEL[lastAgent]} → <b className={other}>{AGENT_LABEL[other]}</b>
-                </div>
-                <textarea className="menu-note" placeholder="덧붙일 말(선택) — 예: 에러 처리 위주로 봐 줘" value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
-                <button className="menu-item" onClick={() => void handoff('review')}>
-                  <b>리뷰 요청</b>
-                  <span>바뀐 내용을 읽기 전용으로 검토하고 고칠 점을 정리해요</span>
-                </button>
-                <button className="menu-item" onClick={() => void handoff('continue')}>
-                  <b>이어서 작업</b>
-                  <span>지금까지의 요청과 결과를 넘겨받아 남은 작업을 계속해요 ({perm === 'read' ? '읽기 전용' : perm === 'edit' ? '수정 허용' : '전체 허용'})</span>
-                </button>
-              </div>
-            )}
-          </div>
-          <button
-            className="btn ghost danger"
-            title="이 대화 지우기(에이전트 세션 기록은 남아요)"
-            onClick={async () => {
-              if (!confirm('이 대화를 목록에서 지울까요? Claude·Codex 쪽 세션 기록은 그대로 남아요.')) return;
-              // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
-              const withWt = chat.scratch
-                ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
-                : Boolean(p.meta?.worktree) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
-              await api.remove(chat.id, withWt);
-              p.onDeleted();
-            }}
-          >
-            지우기
-          </button>
         </div>
       </header>
 

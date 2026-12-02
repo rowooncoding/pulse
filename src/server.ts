@@ -292,6 +292,10 @@ export function serve(opts: { port: number; token: string }) {
         const c = chats.side(m[1], { agent, text, model: model(body), fresh: body.fresh === true });
         return json(res, 200, { id: c.id });
       }
+      if (m && m[2] === 'openapp') {
+        await chats.openInApp(m[1], body.agent === 'codex' ? 'codex' : 'claude');
+        return json(res, 200, { ok: true });
+      }
       if (m && m[2] === 'sidereset') {
         chats.sideReset(m[1]);
         return json(res, 200, { ok: true });

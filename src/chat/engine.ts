@@ -770,6 +770,47 @@ export class ChatManager extends EventEmitter {
     return c;
   }
 
+  /**
+   * 이 대화를 Claude·Codex 앱에서 연다(앱에서 이어 가기).
+   * - Claude: 공식 CLI `claude --desktop --resume <세션>`. 터미널이 아니면 거절하므로 `script`로 가짜 터미널을 붙여 실행한다.
+   * - Codex: 앱 딥링크 `codex://threads/<스레드>`(CLI로 만든 스레드도 열린다).
+   * 같은 세션 기록에 두 곳이 동시에 쓰면 메시지가 빠질 수 있어 답변 중에는 막는다.
+   * 앱에서 연 뒤 Pulse에서 다시 보내면, 앱이 세션을 열어 두고 있으면 갈라(fork) 이어 간다(run 참고).
+   */
+  async openInApp(chatId: string, agent: AgentName): Promise<void> {
+    const c = this.chats.get(chatId);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 앱에서 열어 주세요.');
+    const env = agentEnv();
+    if (agent === 'codex') {
+      if (!c.codexThread) throw new Error('아직 Codex와 나눈 대화가 없어요');
+      execFile('open', [`codex://threads/${c.codexThread}`], { env });
+      return;
+    }
+    if (!c.claudeSession) throw new Error('아직 Claude와 나눈 대화가 없어요');
+    if (!fs.existsSync(c.cwd)) throw new Error('작업 폴더가 없어서 Claude 앱에서 열 수 없어요');
+    const session = c.claudeSession;
+    await new Promise<void>((resolve, reject) => {
+      // 표준 입력은 /dev/null('ignore')로: 소켓·파이프를 주면 script가 터미널 설정을 읽지 못해 실패한다
+      const child = spawn('script', ['-q', '/dev/null', 'claude', '--desktop', '--resume', session], { cwd: c.cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout!.on('data', (d) => (out = (out + String(d)).slice(-4000)));
+      child.stderr!.on('data', (d) => (out = (out + String(d)).slice(-4000)));
+      const timer = setTimeout(() => child.kill('SIGTERM'), 30_000);
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(new Error(`Claude 앱에서 열지 못했어요: ${e.message}`));
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        // script가 붙인 터미널 제어 문자를 지우고 마지막 몇 줄만 알린다
+        const text = out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/[\r\x04]|\^D/g, '').trim();
+        if (code === 0) resolve();
+        else reject(new Error(`Claude 앱에서 열지 못했어요: ${summarize(text.split('\n').slice(-3).join(' ') || `종료 코드 ${code}`, 200)}`));
+      });
+    });
+  }
+
   /** 다른 에이전트에게 넘긴다: 리뷰 요청이면 읽기 전용으로 */
   handoff(chatId: string, o: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) {
     const c = this.chats.get(chatId);

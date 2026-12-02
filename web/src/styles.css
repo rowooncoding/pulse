@@ -281,7 +281,6 @@ select.perm.read { color: var(--text-2); }
 .head-agent.claude.cur { color: var(--claude); background: var(--claude-bg); border-color: rgba(255, 122, 77, 0.45); }
 .head-agent.codex.cur { color: var(--codex); background: var(--codex-bg); border-color: rgba(45, 212, 191, 0.45); }
 .head-agent em { font-style: normal; font-weight: 600; font-size: 11px; opacity: 0.8; }
-.from-app { font-size: 11.5px; color: var(--text-3); }
 /* 메시지: 에이전트별 왼쪽 색 줄 */
 .msg.agent .body { border-left: 2px solid transparent; margin-left: 11px; padding-left: 19px; }
 .msg.agent.claude .body { border-left-color: rgba(255, 122, 77, 0.35); }
@@ -571,7 +570,6 @@ select.perm.read { color: var(--text-2); }
 .sk-desc { grid-column: 1 / -1; font-size: 11.5px; color: var(--text-3); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ── 워크트리 표시 ── */
-.wt-chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: #a7f3d0; padding: 2px 8px; border-radius: 99px; background: rgba(52, 211, 153, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .wt-mark { margin-left: 5px; color: var(--green); font-weight: 700; }
 .wt-note { color: var(--green); }
 /* 새 채팅: 입력칸 아래 작업 설정 줄 */
@@ -591,8 +589,6 @@ select.perm.read { color: var(--text-2); }
 .side-parent { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── 하위 대화 ── */
-.child-btn { color: #c4b5fd; }
-.child-btn:hover { background: rgba(139, 92, 246, 0.12) !important; }
 .child-menu { width: 400px; }
 .child-opts { display: flex; align-items: center; gap: 8px; padding: 2px 2px 4px; }
 .child-hint { font-size: 11.5px; color: var(--text-3); padding: 2px 4px 2px; line-height: 1.45; }
@@ -913,8 +909,6 @@ select.perm.read { color: var(--text-2); }
 /* ── 오른쪽 작업 패널: 브랜치 상태·바뀐 코드 ── */
 .chat-split { flex: 1; min-height: 0; display: flex; }
 .chat-main { flex: 1; min-width: 360px; display: flex; flex-direction: column; min-height: 0; }
-.panel-btn { display: inline-flex; align-items: center; gap: 6px; }
-.panel-btn.on { color: var(--text); background: rgba(52, 211, 153, 0.1); border-color: rgba(52, 211, 153, 0.35); }
 .sp-wrap { position: relative; flex-shrink: 0; min-width: 320px; max-width: 65vw; border-left: 1px solid var(--line); background: rgba(13, 14, 18, 0.72); backdrop-filter: blur(22px) saturate(140%); -webkit-backdrop-filter: blur(22px) saturate(140%); animation: spIn 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 @keyframes spIn { from { opacity: 0; transform: translateX(16px); } }
 .sp-resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; }
@@ -1098,3 +1092,39 @@ kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
 [data-theme='xmas'] .sc-input { background: rgba(37, 36, 39, 0.78); border-color: rgba(255, 244, 228, 0.14); }
 .chat-main > .composer-wrap .composer { background: rgba(24, 25, 31, 0.86); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
 [data-theme='xmas'] .chat-main > .composer-wrap .composer { background: rgba(37, 36, 39, 0.88); }
+
+/* 대화 머리: 왼쪽은 제목(1줄) + 작은 정보 줄(2줄), 오른쪽은 아이콘·넘기기·더 보기 */
+.chat-head { padding: 8px 14px 8px 18px; }
+.chat-title { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; }
+.title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.title-line .parent-link { padding: 1px 6px; margin-left: -6px; }
+.head-meta { display: flex; align-items: center; gap: 0; min-width: 0; font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; }
+.head-meta .meta-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.head-meta .meta-item + .meta-item::before { content: '·'; margin: 0 7px; color: var(--text-3); opacity: 0.7; }
+.head-meta .path { font-size: inherit; color: var(--text-2); padding: 0; border-radius: 0; background: none; }
+.head-meta .path:hover { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.head-meta .branch { font-family: var(--mono); font-size: 11px; color: #86c9a8; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; max-width: 300px; }
+.head-meta .branch svg { flex-shrink: 0; }
+/* 에이전트는 알약 대신 글자로: 마지막에 답한 쪽만 색을 입힌다 */
+.head-meta .head-agent { padding: 0; border: 0; background: none; box-shadow: none !important; font-size: inherit; font-weight: 600; color: var(--text-3); border-radius: 0; }
+.head-meta .head-agent.claude.cur { color: var(--claude); background: none; }
+.head-meta .head-agent.codex.cur { color: var(--codex); background: none; }
+.head-meta .head-agent .agent-ico { transform: scale(0.82); margin: -3px -2px -3px -3px; }
+.head-meta .head-agent em { font-size: 10.5px; padding: 0 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.07); }
+.head-actions { gap: 4px; }
+.panel-toggles { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); border: 1px solid var(--line); margin-right: 4px; }
+.head-icon { width: 30px; height: 30px; display: inline-grid; place-items: center; border-radius: 8px; color: var(--text-2); }
+.head-icon:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.head-icon.on { color: var(--text); background: rgba(255, 255, 255, 0.1); }
+.panel-toggles .head-icon { width: 28px; height: 26px; border-radius: 7px; }
+.menu.more-menu { width: 230px; padding: 6px; }
+.menu-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: var(--text); }
+.menu-row:hover:not(:disabled) { background: var(--panel-2); }
+.menu-row:disabled { opacity: 0.45; cursor: default; }
+.menu-row.danger { color: #f3a0a0; }
+.menu-row.danger:hover { background: rgba(239, 68, 68, 0.12); color: #ffb4b4; }
+.menu-ico { width: 18px; display: inline-grid; place-items: center; color: var(--text-2); flex-shrink: 0; }
+.menu-row.danger .menu-ico { color: inherit; }
+.menu-hint { margin-left: auto; color: var(--text-3); font-size: 12px; }
+.menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
