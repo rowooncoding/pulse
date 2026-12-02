@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pulse</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // 화면을 그리다 오류가 나면 빈 화면 대신 오류를 보여 준다(앱 창에서는 개발자 도구를 열기 어려워서)
+      window.addEventListener('error', function (e) {
+        var r = document.getElementById('root');
+        if (r && !r.children.length) r.innerHTML = '<pre style="color:#fb7185;padding:24px;white-space:pre-wrap;font:12px monospace">화면 오류: ' + (e.message || e) + '\n' + (e.filename || '') + ':' + (e.lineno || '') + '</pre>';
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = document.getElementById('root');
+        if (r && !r.children.length) r.innerHTML = '<pre style="color:#fb7185;padding:24px;white-space:pre-wrap;font:12px monospace">화면 오류: ' + (e.reason && e.reason.stack || e.reason) + '</pre>';
+      });
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

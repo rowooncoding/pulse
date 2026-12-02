@@ -1,0 +1,38 @@
+{
+  "name": "ai-status",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Code와 Codex 작업 상태를 한 화면에서 보는 개인용 터미널 대시보드",
+  "type": "module",
+  "bin": {
+    "ai-status": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json && node dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build:menubar": "pnpm build && pnpm build:web && sh menubar/build.sh",
+    "build:web": "vite build web",
+    "typecheck:web": "tsc -p web/tsconfig.json"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "ink": "^6.8.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "highlight.js": "^11.12.0",
+    "react-dom": "19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  }
+}

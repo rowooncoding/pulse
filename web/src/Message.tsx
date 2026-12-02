@@ -1,0 +1,181 @@
+import { isValidElement, memo, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { CodeBlock } from './CodeBlock';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { AGENT_LABEL, type ChatItem, type Part } from './api';
+import { AgentIcon } from './AgentIcon';
+
+/** claude-haiku-5-5 → Haiku 5.5, gpt-6.2-sol → GPT-6.2-Sol */
+function prettyModel(m: string): string {
+  const c = m.match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?/);
+  if (c) return `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? `.${c[3]}` : ''}`;
+  if (/^[a-z]+$/.test(m)) return m[0].toUpperCase() + m.slice(1);
+  return m.replace(/^gpt/, 'GPT').replace(/-([a-z])/g, (_, x: string) => `-${x.toUpperCase()}`);
+}
+
+const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+
+/** 도구 사용이 이어지면 한 줄로 묶어 접어 둔다 */
+function group(parts: Part[]): ({ type: 'text'; text: string } | { type: 'tools'; labels: string[] })[] {
+  const out: ({ type: 'text'; text: string } | { type: 'tools'; labels: string[] })[] = [];
+  for (const p of parts) {
+    if (p.type === 'tool') {
+      const last = out[out.length - 1];
+      if (last?.type === 'tools') last.labels.push(p.label);
+      else out.push({ type: 'tools', labels: [p.label] });
+    } else if (p.text.trim()) out.push({ type: 'text', text: p.text });
+  }
+  return out;
+}
+
+function Tools({ labels, live }: { labels: string[]; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  const shown = open ? labels : labels.slice(-1);
+  return (
+    <div className={`tools ${open ? 'open' : ''}`}>
+      <button className="tools-toggle" onClick={() => setOpen((v) => !v)}>
+        {live ? <span className="spin" /> : <span className="tools-ico">⚙︎</span>} 도구 {labels.length}번 사용 {open ? '▴' : '▾'}
+      </button>
+      {shown.map((l, i) => (
+        // 새 도구 줄이 붙을 때마다 다시 등장하도록 전체 목록 기준 번호를 키로 쓴다
+        <div key={labels.length - shown.length + i} className="tool-line">
+          {l}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 코드 블록(``` … ```)은 CodeBlock으로: 머리 줄·복사·문법 강조·마크다운 미리보기 */
+function preBlock({ children }: { children?: ReactNode }) {
+  const child = (Array.isArray(children) ? children[0] : children) as ReactElement<{ className?: string; children?: ReactNode }> | undefined;
+  if (!child || !isValidElement(child)) return <pre>{children}</pre>;
+  const lang = /language-(\S+)/.exec(child.props.className ?? '')?.[1] ?? '';
+  const code = String(child.props.children ?? '').replace(/\n$/, '');
+  return <CodeBlock lang={lang} code={code} renderMarkdown={md} />;
+}
+
+function md(text: string): ReactNode {
+  return (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        // 링크는 앱 밖(기본 브라우저)에서 연다
+        a: ({ href, children }) => (
+          <a href={href} target="_blank" rel="noreferrer">
+            {children}
+          </a>
+        ),
+        pre: preBlock,
+      }}
+    >
+      {text}
+    </Markdown>
+  );
+}
+
+export const Message = memo(function Message({ item, order = 0, onOpenChat }: { item: ChatItem; order?: number; onOpenChat?: (id: string) => void }) {
+  // 대화를 열 때 아래쪽 항목부터 차례로(40ms 간격) 떠오르게 하는 순서
+  const style = { '--i': order } as CSSProperties;
+  const [showPrompt, setShowPrompt] = useState(false);
+
+  if (item.kind === 'notice')
+    return (
+      <div className="notice enter" style={style}>
+        {item.text}
+      </div>
+    );
+
+  if (item.kind === 'child') {
+    const st = item.status ?? 'running';
+    return (
+      <div className={`child-card enter ${item.agent} ${st}`} style={style}>
+        <div className="child-top">
+          <span className="child-ico">⑂</span>
+          <span className="child-label">하위 대화</span>
+          <b className="child-title">{item.childTitle}</b>
+          <AgentIcon agent={item.agent ?? 'claude'} size="sm" live={st === 'running'} />
+          <span className={`child-state ${st}`}>{st === 'running' ? '진행 중' : st === 'done' ? '완료' : st === 'error' ? '오류' : '멈춤'}</span>
+          <span className="grow" />
+          {item.childId && (
+            <button className="btn ghost" onClick={() => onOpenChat?.(item.childId!)}>
+              열기 →
+            </button>
+          )}
+        </div>
+        {item.text && <div className="child-text">{st === 'running' ? `맡긴 일: ${item.text}` : item.text}</div>}
+      </div>
+    );
+  }
+
+  if (item.kind === 'handoff') {
+    return (
+      <div className={`handoff-line enter from-${item.from} to-${item.to}`} style={style}>
+        <span className="rule left" />
+        <button className="handoff-pill" onClick={() => setShowPrompt((v) => !v)} title="넘긴 지시문 보기">
+          <AgentIcon agent={item.from!} size="sm" /> <span className={item.from}>{AGENT_LABEL[item.from!]}</span> → <AgentIcon agent={item.to!} size="sm" />{' '}
+          <span className={item.to}>{AGENT_LABEL[item.to!]}</span>
+          <em>{item.mode === 'review' ? '리뷰 요청' : '이어서 작업'}</em>
+          {item.note && <span className="note">“{item.note}”</span>}
+        </button>
+        <span className="rule right" />
+        {showPrompt && <pre className="handoff-prompt">{item.prompt}</pre>}
+      </div>
+    );
+  }
+
+  if (item.kind === 'user') {
+    return (
+      <div className="msg user enter" style={style}>
+        <div className="bubble">
+          <div className={`to ${item.agent ?? 'claude'}`}>→ {AGENT_LABEL[item.agent ?? 'claude']}에게</div>
+          <div className="user-text">{item.text}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const live = item.status === 'running';
+  const blocks = group(item.parts ?? []);
+  return (
+    <div className={`msg agent enter ${item.agent} ${live ? 'live' : ''}`} style={style}>
+      <div className="who">
+        <AgentIcon agent={item.agent ?? 'claude'} live={live} />
+        <b>{AGENT_LABEL[item.agent ?? 'claude']}</b>
+        <span className="time">{fmtTime(item.at)}</span>
+        {item.imported && <span className="tag">이전 기록</span>}
+      </div>
+      <div className="body">
+        {blocks.map((b, i) =>
+          b.type === 'tools' ? (
+            <Tools key={i} labels={b.labels} live={live && i === blocks.length - 1} />
+          ) : (
+            <div key={i} className="md">
+              {md(b.text)}
+            </div>
+          ),
+        )}
+        {live && blocks.length === 0 && (
+          <div className="thinking" role="status">
+            <span className="shimmer-text">생각하는 중</span>
+            <span className="dots" aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+        )}
+        {live && blocks.length > 0 && blocks[blocks.length - 1].type === 'text' && <span className="caret" />}
+        {item.status === 'error' && <div className="err">⚠︎ {item.error ?? '오류가 났어요'}</div>}
+        {item.status === 'stopped' && <div className="stopped">멈췄어요</div>}
+        {!live && item.endedAt && !item.imported && (
+          <div className="meta">
+            {item.model && <span className="meta-model">{prettyModel(item.model)} · </span>}
+            {Math.max(1, Math.round((item.endedAt - item.at) / 1000))}초
+            {item.costUsd ? ` · $${item.costUsd.toFixed(2)}` : ''}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});

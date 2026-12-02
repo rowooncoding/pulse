@@ -1,0 +1,257 @@
+// 서버(ai-status serve)와 주고받기. 토큰은 앱이 주소(?t=)로 넘겨 준다.
+export type AgentName = 'claude' | 'codex';
+export type Permission = 'read' | 'edit' | 'full';
+export type HandoffMode = 'review' | 'continue';
+
+export type Part = { type: 'text'; text: string } | { type: 'tool'; label: string };
+
+export interface ChatItem {
+  id: string;
+  kind: 'user' | 'agent' | 'handoff' | 'notice' | 'child';
+  /** child: 하위 대화 카드 */
+  childId?: string;
+  childTitle?: string;
+  at: number;
+  agent?: AgentName;
+  text?: string;
+  parts?: Part[];
+  status?: 'running' | 'done' | 'error' | 'stopped';
+  error?: string;
+  endedAt?: number;
+  costUsd?: number;
+  model?: string;
+  from?: AgentName;
+  to?: AgentName;
+  mode?: HandoffMode;
+  note?: string;
+  prompt?: string;
+  imported?: boolean;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  createdAt: number;
+  updatedAt: number;
+  agent: AgentName;
+  permission: Permission;
+  claudeSession?: string;
+  codexThread?: string;
+  source?: { tool: AgentName; id: string };
+  repo?: string;
+  branch?: string;
+  parentId?: string;
+  models?: Partial<Record<AgentName, string>>;
+  chrome?: boolean;
+  items: ChatItem[];
+  running?: boolean;
+}
+
+export interface ChatMeta {
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  updatedAt: number;
+  agent: AgentName;
+  lastAgent?: AgentName;
+  agents: AgentName[];
+  running: boolean;
+  lastStatus?: ChatItem['status'];
+  preview?: string;
+  source?: { tool: AgentName; id: string };
+  branch?: string;
+  parentId?: string;
+  archived?: boolean;
+}
+
+export interface Session {
+  tool: AgentName;
+  key: string;
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  branch?: string;
+  worktree?: string;
+  surface: string;
+  state: string;
+  stateSince: number;
+  lastActivityAt: number;
+  lastAction?: string;
+  lastMessage?: string;
+  prompt?: string;
+  promptReply?: string;
+  summary?: string;
+  /** Claude 데스크톱 하위 세션이면 부모 세션 key(목록에 있을 때)와 제목 */
+  parentKey?: string;
+  parentTitle?: string;
+}
+
+export interface Flow {
+  id: string;
+  task: string;
+  project: string;
+  repo: string;
+  worktree: string;
+  branch: string;
+  status: 'running' | 'awaiting_approval' | 'failed' | 'stopped';
+  step: string;
+  round: number;
+  maxRounds: number;
+  activity?: string;
+  verdict?: 'pass' | 'changes';
+  reviewSummary?: string;
+  mustFix: number;
+  minor: number;
+  error?: string;
+  diffStat?: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface Repo {
+  path: string;
+  name: string;
+}
+
+export interface State {
+  at: number;
+  sessions: Session[];
+  conflicts: string[];
+  flows: Flow[];
+  repos: Repo[];
+  /** 세션 key → 이어받은 대화 ID */
+  linked: Record<string, string>;
+}
+
+const params = new URLSearchParams(location.search);
+const token = params.get('t') ?? sessionStorage.getItem('ai-status-token') ?? '';
+if (params.get('t')) sessionStorage.setItem('ai-status-token', token);
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-ai-status-token': token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error ?? `요청 실패 (${res.status})`);
+  return data as T;
+}
+
+export interface ModelOption {
+  value: string;
+  label: string;
+  hint?: string;
+}
+export type ModelOptions = Record<AgentName, ModelOption[]>;
+
+export interface UsageWindow {
+  label: string;
+  percent: number;
+  resetsAt?: number;
+  resetsText?: string;
+}
+export interface Usage {
+  claude: {
+    ok: boolean;
+    windows: UsageWindow[];
+    summary?: string;
+    contributors: { percent: number; text: string }[];
+    sections?: { summary: string; items: { percent: number; text: string }[] }[];
+    plan?: string;
+    checkedAt: number;
+    error?: string;
+  };
+  codex: { ok: boolean; windows: UsageWindow[]; plan?: string; credits?: number; recordedAt?: number; checkedAt: number; error?: string };
+  pulse: {
+    today: Record<AgentName, { turns: number; cost: number }>;
+    week: Record<AgentName, { turns: number; cost: number }>;
+    days: { at: number; claude: number; codex: number }[];
+  };
+}
+
+export interface SkillInfo {
+  name: string;
+  description?: string;
+  source: 'user' | 'project' | 'plugin' | 'system';
+}
+
+export const api = {
+  skills: (agent: AgentName, cwd: string) => call<SkillInfo[]>('GET', `/api/skills?agent=${agent}&cwd=${encodeURIComponent(cwd)}`),
+  chat: (id: string) => call<Chat>('GET', `/api/chats/${id}`),
+  models: () => call<ModelOptions>('GET', '/api/models'),
+  usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
+  archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
+  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
+  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean }) => call('POST', `/api/chats/${id}/send`, b),
+  handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean }) =>
+    call('POST', `/api/chats/${id}/handoff`, b),
+  stop: (id: string) => call('POST', `/api/chats/${id}/stop`, {}),
+  spawn: (id: string, b: { agent: AgentName; permission: Permission; text: string; worktree: boolean; model?: string; chrome?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/spawn`, b),
+  rename: (id: string, title: string) => call('POST', `/api/chats/${id}/rename`, { title }),
+  remove: (id: string, withWorktree = false) => call('DELETE', `/api/chats/${id}${withWorktree ? '?worktree=1' : ''}`),
+  openSession: (tool: AgentName, id: string) => call<{ id: string; running: boolean }>('POST', '/api/sessions/open', { tool, id }),
+  ackSession: (key: string) => call('POST', '/api/sessions/ack', { key }),
+  focusSession: (key: string) => call('POST', '/api/sessions/focus', { key }),
+  reveal: (p: string) => call('POST', '/api/reveal', { path: p }),
+  startFlow: (repo: string, task: string) => call('POST', '/api/flows', { repo, task }),
+  hideFlow: (id: string) => call('POST', `/api/flows/${id}/hide`, {}),
+  discardFlow: (id: string) => call('POST', `/api/flows/${id}/discard`, {}),
+  flowDiff: (id: string) => call('POST', `/api/flows/${id}/diff`, {}),
+};
+
+export function connectEvents(handlers: {
+  state: (s: State) => void;
+  chats: (c: ChatMeta[]) => void;
+  item: (e: { chatId: string; item: ChatItem }) => void;
+  connected: (ok: boolean) => void;
+}): () => void {
+  const es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+  es.addEventListener('state', (e) => handlers.state(JSON.parse((e as MessageEvent).data)));
+  es.addEventListener('chats', (e) => handlers.chats(JSON.parse((e as MessageEvent).data)));
+  es.addEventListener('item', (e) => handlers.item(JSON.parse((e as MessageEvent).data)));
+  es.onopen = () => handlers.connected(true);
+  es.onerror = () => handlers.connected(false);
+  return () => es.close();
+}
+
+export const AGENT_LABEL: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const PERM_LABEL: Record<Permission, string> = { read: '읽기 전용', edit: '수정 허용', full: '전체 허용' };
+export const PERM_HELP: Record<Permission, string> = {
+  read: '파일을 읽고 git 상태만 볼 수 있어요. 수정·명령 실행은 막혀요.',
+  edit: '파일 수정과 검사 명령(테스트·타입 검사·빌드)까지 확인 없이 해요. push·commit·reset 같은 git 조작은 막혀요.',
+  full: '확인 없이 모든 명령을 실행해요(push 포함). 믿을 수 있는 작업에만 쓰세요.',
+};
+
+/** 흐름 지우기: 확인 창을 띄우고 지운다. 지웠으면 true */
+export async function confirmDiscardFlow(f: Flow, notify: (m: string) => void): Promise<boolean> {
+  const running = f.status === 'running';
+  const msg = [
+    running ? `진행 중인 흐름 ‘${f.task}’을 멈추고 지울까요?` : `흐름 ‘${f.task}’을 지울까요?`,
+    `워크트리 폴더, 브랜치 ${f.branch}, 흐름 기록이 함께 지워져요.`,
+    '커밋하지 않은 변경은 사라지고 되돌릴 수 없어요. 원래 저장소의 다른 브랜치는 건드리지 않아요.',
+  ].join('\n');
+  if (!confirm(msg)) return false;
+  try {
+    await api.discardFlow(f.id);
+    notify('흐름을 지웠어요');
+    return true;
+  } catch (e) {
+    notify((e as Error).message);
+    return false;
+  }
+}
+
+export function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 45) return '방금';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}분 전`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h}시간 전`;
+  return `${Math.round(h / 24)}일 전`;
+}

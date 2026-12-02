@@ -1,0 +1,765 @@
+// 채팅 엔진: Claude Code·Codex와 대화하고, 한 대화 안에서 다른 에이전트에게 작업을 넘긴다.
+// - 대화는 ~/.ai-status/chats/<ID>.json 에 저장한다.
+// - 한 턴(사용자 메시지 1개 → 에이전트 답변 1개)마다 CLI를 헤드리스로 실행한다.
+//   Claude: claude -p … --output-format stream-json --include-partial-messages [--resume <세션>]
+//   Codex:  codex exec --json … / codex exec resume <스레드> --json …
+// - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
+// - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ALLOWED, DISALLOWED } from '../flow/review-flow.js';
+import { describeClaudeTool, summarize } from '../util/describe.js';
+import { importHistory } from './history.js';
+import { recordClaudeSkills } from './skills.js';
+
+export type AgentName = 'claude' | 'codex';
+export type Permission = 'read' | 'edit' | 'full';
+export type HandoffMode = 'review' | 'continue';
+
+export type Part = { type: 'text'; text: string } | { type: 'tool'; label: string };
+
+export interface ChatItem {
+  id: string;
+  kind: 'user' | 'agent' | 'handoff' | 'notice' | 'child';
+  /** child: 하위 대화 알림(만들어짐·답변 끝) */
+  childId?: string;
+  childTitle?: string;
+  at: number;
+  agent?: AgentName;
+  /** user·notice 글 */
+  text?: string;
+  /** agent 답변: 글과 도구 사용이 순서대로 */
+  parts?: Part[];
+  status?: 'running' | 'done' | 'error' | 'stopped';
+  error?: string;
+  endedAt?: number;
+  costUsd?: number;
+  /** 답한 모델 */
+  model?: string;
+  /** handoff */
+  from?: AgentName;
+  to?: AgentName;
+  mode?: HandoffMode;
+  note?: string;
+  /** handoff: 실제로 보낸 지시문(펼쳐 보기용) */
+  prompt?: string;
+  /** 다른 앱 기록에서 가져온 항목 */
+  imported?: boolean;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  createdAt: number;
+  updatedAt: number;
+  /** 마지막으로 고른 에이전트와 권한(입력칸 기본값) */
+  agent: AgentName;
+  permission: Permission;
+  claudeSession?: string;
+  codexThread?: string;
+  /** 다른 앱에서 시작한 세션을 이어받았으면 그 출처 */
+  source?: { tool: AgentName; id: string };
+  /** 워크트리에서 작업하는 대화: 원래 저장소와 대화 전용 브랜치(cwd는 워크트리 경로) */
+  repo?: string;
+  branch?: string;
+  /** 하위 대화면 부모 대화 ID */
+  parentId?: string;
+  /** 첫 턴에 부모 에이전트 세션을 갈라(fork) 시작한다 */
+  fork?: { agent: AgentName; session: string };
+  /** 부모 대화에 남긴 이 하위 대화의 카드(답변이 끝날 때마다 고쳐 쓴다) */
+  parentCard?: string;
+  /** 에이전트별로 고른 모델(빈 값이면 각 도구 설정의 기본 모델) */
+  models?: Partial<Record<AgentName, string>>;
+  /** 보관함으로 옮긴 대화 */
+  archived?: boolean;
+  /** Claude 실행에 Chrome 제어(--chrome)를 켠다 */
+  chrome?: boolean;
+  items: ChatItem[];
+}
+
+export interface ChatMeta {
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  updatedAt: number;
+  agent: AgentName;
+  /** 마지막 답변 에이전트 */
+  lastAgent?: AgentName;
+  /** 이 대화에서 답한 에이전트(처음 쓴 순서) */
+  agents: AgentName[];
+  running: boolean;
+  /** 마지막 답변 상태 */
+  lastStatus?: ChatItem['status'];
+  preview?: string;
+  source?: Chat['source'];
+  /** 워크트리에서 작업하면 그 브랜치 */
+  branch?: string;
+  parentId?: string;
+  archived?: boolean;
+}
+
+const CHAT_DIR = path.join(os.homedir(), '.ai-status', 'chats');
+const WORKTREE_DIR = path.join(os.homedir(), '.ai-status', 'worktrees');
+export const AGENT_NAME: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' };
+
+const rid = () => crypto.randomBytes(4).toString('hex');
+
+/** 메뉴바 앱에서 띄우면 PATH가 짧아 nvm에 설치한 claude를 못 찾는다 */
+function agentEnv(): NodeJS.ProcessEnv {
+  const PATH = [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH ?? '/usr/bin:/bin'].join(':');
+  return { ...process.env, PATH };
+}
+
+/** Chrome 제어(Claude in Chrome): 읽기 전용에서는 보기·찾기·탭 열기만, 수정 허용부터는 전부(클릭·입력 포함) */
+const CHROME_READ = [
+  'tabs_context_mcp', 'tabs_create_mcp', 'navigate', 'read_page', 'get_page_text', 'find', 'read_console_messages', 'read_network_requests',
+].map((t) => `mcp__claude-in-chrome__${t}`);
+
+/** 권한 단계별 Claude 옵션 */
+function claudePermArgs(p: Permission, chrome = false): string[] {
+  if (p === 'full') return ['--permission-mode', 'bypassPermissions'];
+  const read = [
+    'Read', 'Glob', 'Grep', 'TodoWrite', 'WebSearch', 'WebFetch',
+    'Bash(git status*)', 'Bash(git diff*)', 'Bash(git log*)', 'Bash(git show*)', 'Bash(ls*)',
+  ];
+  const allowed = p === 'read' ? [...read] : [...new Set([...read, ...ALLOWED, 'Task', 'Agent'])];
+  if (chrome) allowed.push(...(p === 'read' ? CHROME_READ : ['mcp__claude-in-chrome']));
+  // dontAsk: 허용 목록 밖은 묻지 않고 바로 거부(acceptEdits는 승인을 5분 기다린다)
+  return ['--permission-mode', 'dontAsk', '--allowedTools', allowed.join(' '), '--disallowedTools', DISALLOWED.join(' ')];
+}
+
+/** 권한 단계별 Codex 샌드박스 */
+const CODEX_SANDBOX: Record<Permission, string> = { read: 'read-only', edit: 'workspace-write', full: 'danger-full-access' };
+
+function shellCmd(c: string): string {
+  const m = c.match(/^\S*\/(?:zsh|bash|sh) -lc (['"])([\s\S]*)\1$/);
+  return m ? m[2] : c;
+}
+
+function git(cwd: string, args: string[]): string {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 다른 프로그램(Claude 데스크톱 앱, 터미널의 claude)이 이 Claude 세션을 열어 두고 있는지.
+ * 열어 둔 쪽은 대화를 메모리에 들고 있어서, 여기서 같은 세션에 이어 쓰면 두 쪽의 맥락이 어긋난다.
+ * ~/.claude/sessions/<pid>.json 중 이 세션 ID를 가진 살아 있는 프로세스가 있으면 열려 있는 것으로 본다.
+ */
+function claudeSessionHeldElsewhere(sessionId: string, ownPids: Set<number>): boolean {
+  const dir = path.join(os.homedir(), '.claude', 'sessions');
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue;
+    try {
+      const s = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
+      if (s.sessionId !== sessionId || typeof s.pid !== 'number' || ownPids.has(s.pid)) continue;
+      try {
+        process.kill(s.pid, 0);
+        return true;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EPERM') return true;
+      }
+    } catch {
+      // 쓰는 중인 파일은 넘어간다
+    }
+  }
+  return false;
+}
+
+export function agentText(item: ChatItem): string {
+  return (item.parts ?? []).flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n').trim();
+}
+
+export class ChatManager extends EventEmitter {
+  private chats = new Map<string, Chat>();
+  private procs = new Map<string, ChildProcess>();
+  private saveTimers = new Map<string, NodeJS.Timeout>();
+  private emitTimers = new Map<string, NodeJS.Timeout>();
+
+  constructor() {
+    super();
+    fs.mkdirSync(CHAT_DIR, { recursive: true });
+    for (const f of fs.readdirSync(CHAT_DIR)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const c: Chat = JSON.parse(fs.readFileSync(path.join(CHAT_DIR, f), 'utf8'));
+        // 앱이 꺼질 때 돌던 턴은 중단으로 남긴다
+        for (const it of c.items) if (it.status === 'running') it.status = 'stopped';
+        this.chats.set(c.id, c);
+      } catch {
+        // 깨진 파일은 건너뛴다
+      }
+    }
+  }
+
+  /** 사용량 집계용 전체 대화 */
+  all(): Chat[] {
+    return [...this.chats.values()];
+  }
+
+  list(): ChatMeta[] {
+    return [...this.chats.values()]
+      .map((c) => {
+        const last = [...c.items].reverse().find((i) => i.kind === 'agent');
+        const lastUser = [...c.items].reverse().find((i) => i.kind === 'user');
+        return {
+          id: c.id,
+          title: c.title,
+          cwd: c.cwd,
+          project: c.project,
+          updatedAt: c.updatedAt,
+          agent: c.agent,
+          lastAgent: last?.agent,
+          agents: [...new Set(c.items.flatMap((i) => (i.kind === 'agent' && i.agent ? [i.agent] : [])))],
+          running: this.procs.has(c.id),
+          lastStatus: last?.status,
+          preview: last ? summarize(agentText(last), 90) : lastUser?.text?.slice(0, 90),
+          source: c.source,
+          branch: c.branch,
+          parentId: c.parentId,
+          archived: c.archived,
+        };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  get(id: string): Chat | undefined {
+    return this.chats.get(id);
+  }
+
+  isRunning(id: string): boolean {
+    return this.procs.has(id);
+  }
+
+  /** 다른 앱 세션(Claude·Codex)과 이미 연결된 대화 */
+  findBySource(tool: AgentName, id: string): Chat | undefined {
+    return [...this.chats.values()].find(
+      (c) => (c.source?.tool === tool && c.source.id === id) || (tool === 'claude' ? c.claudeSession === id : c.codexThread === id),
+    );
+  }
+
+  private touch(c: Chat) {
+    c.updatedAt = Date.now();
+    clearTimeout(this.saveTimers.get(c.id));
+    this.saveTimers.set(
+      c.id,
+      setTimeout(() => {
+        this.saveTimers.delete(c.id);
+        // 지운 대화는 다시 쓰지 않는다(지운 직후 저장 예약이 실행되면 파일이 되살아나던 문제)
+        if (this.chats.get(c.id) !== c) return;
+        fs.writeFileSync(path.join(CHAT_DIR, `${c.id}.json`), JSON.stringify(c));
+      }, 400),
+    );
+  }
+
+  /** 화면에 바뀐 항목을 알린다(답변이 흐르는 동안은 0.1초에 한 번만) */
+  private emitItem(c: Chat, item: ChatItem, immediate = false) {
+    this.touch(c);
+    const key = `${c.id}:${item.id}`;
+    const fire = () => {
+      this.emitTimers.delete(key);
+      this.emit('item', { chatId: c.id, item });
+      this.emit('list');
+    };
+    if (immediate) {
+      clearTimeout(this.emitTimers.get(key));
+      fire();
+    } else if (!this.emitTimers.has(key)) {
+      this.emitTimers.set(key, setTimeout(fire, 100));
+    }
+  }
+
+  private push(c: Chat, item: ChatItem) {
+    c.items.push(item);
+    this.emitItem(c, item, true);
+  }
+
+  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean }): Chat {
+    const id = `c${Date.now().toString(36)}${rid()}`;
+    const c: Chat = {
+      id,
+      title: summarize(o.text, 50),
+      cwd: o.cwd,
+      project: path.basename(o.cwd),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      agent: o.agent,
+      permission: o.permission,
+      items: [],
+    };
+    if (o.worktree) this.makeWorktree(c, o.cwd);
+    this.chats.set(c.id, c);
+    this.send(c.id, o);
+    return c;
+  }
+
+  /** 대화 전용 워크트리: from 폴더(원래 저장소 또는 부모 워크트리)의 마지막 커밋에서 새 브랜치로 작업한다 */
+  private makeWorktree(c: Chat, from: string) {
+    const top = git(from, ['rev-parse', '--show-toplevel']);
+    if (!top) throw new Error('git 저장소가 아니라 워크트리를 만들 수 없어요');
+    const dirty = git(top, ['status', '--porcelain']);
+    const head = git(top, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    // 원래 저장소(워크트리라면 그 본체)
+    const common = git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const root = common && path.basename(common) === '.git' ? path.dirname(common) : top;
+    c.repo = root;
+    c.project = path.basename(root);
+    c.branch = `ai-chat/${c.id}`;
+    c.cwd = path.join(WORKTREE_DIR, c.project, c.id);
+    fs.mkdirSync(path.dirname(c.cwd), { recursive: true });
+    try {
+      execFileSync('git', ['-C', top, 'worktree', 'add', '-b', c.branch, c.cwd, 'HEAD'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+    } catch (e) {
+      const msg = (e as { stderr?: Buffer }).stderr?.toString().trim();
+      throw new Error(`워크트리를 만들지 못했어요: ${msg || String(e)}`);
+    }
+    c.items.push({
+      id: rid(),
+      kind: 'notice',
+      at: Date.now(),
+      text: `워크트리에서 작업해요 · 브랜치 ${c.branch} (${head}의 마지막 커밋에서 시작)${dirty ? ' · 시작한 폴더의 커밋하지 않은 변경은 포함되지 않아요' : ''}`,
+    });
+  }
+
+  /**
+   * 하위 대화: 부모 대화에서 갈라져 나와 일을 따로 맡는다.
+   * 같은 폴더면 부모 에이전트 세션을 그대로 갈라(fork, 전체 맥락), 워크트리면 부모 대화 요약을 함께 보낸다.
+   * 하위 대화의 답변이 끝날 때마다 부모 대화에 알림 카드를 남긴다.
+   */
+  spawnChild(parentId: string, o: { agent: AgentName; text: string; permission: Permission; worktree?: boolean; model?: string; chrome?: boolean }): Chat {
+    const parent = this.chats.get(parentId);
+    if (!parent) throw new Error('부모 대화를 찾지 못했어요');
+    const id = `c${Date.now().toString(36)}${rid()}`;
+    const c: Chat = {
+      id,
+      title: summarize(o.text, 50),
+      cwd: parent.cwd,
+      project: parent.project,
+      repo: parent.repo,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      agent: o.agent,
+      permission: o.permission,
+      parentId,
+      items: [],
+    };
+    if (o.worktree) this.makeWorktree(c, parent.cwd);
+    else c.branch = parent.branch;
+    const parentSession = o.agent === 'claude' ? parent.claudeSession : parent.codexThread;
+    const native = !o.worktree && Boolean(parentSession);
+    if (native) c.fork = { agent: o.agent, session: parentSession! };
+    c.items.push({
+      id: rid(),
+      kind: 'notice',
+      at: Date.now(),
+      text: `‘${parent.title}’에서 갈라진 하위 대화예요 · ${native ? `부모의 ${AGENT_NAME[o.agent]} 대화를 그대로 이어받았어요` : '부모 대화 요약을 함께 보냈어요'}`,
+    });
+    this.chats.set(c.id, c);
+    const card: ChatItem = { id: rid(), kind: 'child', at: Date.now(), agent: o.agent, childId: c.id, childTitle: c.title, status: 'running', text: o.text };
+    c.parentCard = card.id;
+    this.push(parent, card);
+    const prompt = native
+      ? `[이 대화는 앞 대화에서 갈라져 나온 하위 대화예요. 앞 맥락을 참고해서 아래 일만 맡아 주세요]\n\n${o.text}`
+      : this.childContext(parent, o.text);
+    this.send(c.id, { ...o, prompt });
+    return c;
+  }
+
+  private childContext(parent: Chat, task: string): string {
+    const users = parent.items.filter((i) => i.kind === 'user').slice(-3).map((i) => `- ${i.text}`);
+    const last = [...parent.items].reverse().find((i) => i.kind === 'agent');
+    return [
+      `[하위 대화 — 부모 대화 ‘${parent.title}’에서 일을 나눠 맡았어요]`,
+      '',
+      '부모 대화의 최근 요청:',
+      users.join('\n') || '(없음)',
+      '',
+      `부모 대화의 마지막 답변(${last?.agent ? AGENT_NAME[last.agent] : '-'}):`,
+      last ? agentText(last).slice(0, 4000) || '(글 없음)' : '(없음)',
+      '',
+      '이번에 맡은 일:',
+      task,
+      '',
+      '마지막에 무엇을 했는지 짧게 정리해 주세요(부모 대화에 요약이 전달돼요).',
+    ].join('\n');
+  }
+
+  /** 대화 전용 워크트리와 브랜치를 지운다(커밋하지 않은 변경도 사라진다) */
+  private removeWorktree(c: Chat) {
+    if (!c.repo || !c.branch) return;
+    try {
+      execFileSync('git', ['-C', c.repo, 'worktree', 'remove', '--force', c.cwd], { stdio: 'ignore', timeout: 60_000 });
+    } catch {
+      // 이미 지워졌으면 넘어간다
+    }
+    try {
+      execFileSync('git', ['-C', c.repo, 'branch', '-D', c.branch], { stdio: 'ignore', timeout: 30_000 });
+    } catch {
+      // 브랜치가 없거나 다른 곳에서 쓰는 중
+    }
+  }
+
+  /** 다른 앱에서 시작한 세션을 대화로 가져온다(앞 기록 포함). 이미 가져왔으면 그 대화 */
+  importSession(o: { tool: AgentName; id: string; cwd: string; title: string }): Chat {
+    const existing = this.findBySource(o.tool, o.id);
+    if (existing) return existing;
+    const c: Chat = {
+      id: `c${Date.now().toString(36)}${rid()}`,
+      title: o.title || path.basename(o.cwd),
+      cwd: o.cwd,
+      project: path.basename(o.cwd),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      agent: o.tool,
+      permission: 'edit',
+      source: { tool: o.tool, id: o.id },
+      items: [],
+    };
+    if (o.tool === 'claude') c.claudeSession = o.id;
+    else c.codexThread = o.id;
+    const history = importHistory(o.tool, o.id, o.cwd);
+    c.items.push(...history);
+    c.items.push({
+      id: rid(),
+      kind: 'notice',
+      at: Date.now(),
+      text: `${o.tool === 'claude' ? 'Claude' : 'Codex'} 앱에서 시작한 대화를 이어받았어요. 여기서 보내는 말은 같은 세션에 이어 붙어요.`,
+    });
+    this.chats.set(c.id, c);
+    this.touch(c);
+    this.emit('list');
+    return c;
+  }
+
+  /** 보관함으로 옮기거나 꺼낸다(대화 기록·워크트리는 그대로) */
+  archive(id: string, archived: boolean) {
+    const c = this.chats.get(id);
+    if (!c) return;
+    c.archived = archived;
+    this.touch(c);
+    this.emit('list');
+  }
+
+  rename(id: string, title: string) {
+    const c = this.chats.get(id);
+    if (!c) return;
+    c.title = title.trim() || c.title;
+    this.touch(c);
+    this.emit('list');
+  }
+
+  remove(id: string, withWorktree = false) {
+    this.stop(id);
+    const c = this.chats.get(id);
+    if (c && withWorktree) this.removeWorktree(c);
+    clearTimeout(this.saveTimers.get(id));
+    this.saveTimers.delete(id);
+    this.chats.delete(id);
+    fs.rmSync(path.join(CHAT_DIR, `${id}.json`), { force: true });
+    this.emit('list');
+  }
+
+  send(chatId: string, o: { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean }) {
+    const c = this.chats.get(chatId);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    if (this.procs.has(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
+    c.agent = o.agent;
+    c.permission = o.permission;
+    if (o.model !== undefined) c.models = { ...c.models, [o.agent]: o.model || undefined };
+    if (o.chrome !== undefined) c.chrome = o.chrome;
+    c.archived = false; // 보관한 대화에 다시 말하면 목록으로 꺼낸다
+    // 화면에는 사용자가 쓴 말만, 에이전트에는 맥락을 붙인 지시문(prompt)을 보낸다
+    this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text });
+    this.run(c, o.agent, o.prompt ?? o.text, o.permission);
+  }
+
+  /** 다른 에이전트에게 넘긴다: 리뷰 요청이면 읽기 전용으로 */
+  handoff(chatId: string, o: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean }) {
+    const c = this.chats.get(chatId);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    if (o.chrome !== undefined) c.chrome = o.chrome;
+    if (o.model !== undefined) c.models = { ...c.models, [o.to]: o.model || undefined };
+    if (this.procs.has(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 넘겨 주세요.');
+    const from: AgentName = o.to === 'claude' ? 'codex' : 'claude';
+    const prompt = this.handoffPrompt(c, from, o.mode, o.note);
+    const perm: Permission = o.mode === 'review' ? 'read' : o.permission;
+    c.agent = o.to;
+    if (o.mode !== 'review') c.permission = o.permission;
+    this.push(c, { id: rid(), kind: 'handoff', at: Date.now(), from, to: o.to, mode: o.mode, note: o.note?.trim() || undefined, prompt });
+    this.run(c, o.to, prompt, perm);
+  }
+
+  private handoffPrompt(c: Chat, from: AgentName, mode: HandoffMode, note?: string): string {
+    const users = c.items.filter((i) => i.kind === 'user').slice(-3).map((i) => `- ${i.text}`);
+    const lastFrom = [...c.items].reverse().find((i) => i.kind === 'agent' && i.agent === from);
+    const fromName = AGENT_NAME[from];
+    const status = git(c.cwd, ['status', '--short']).split('\n').slice(0, 40).join('\n');
+    const stat = git(c.cwd, ['diff', '--stat', 'HEAD']).split('\n').slice(-25).join('\n');
+    const lines = [
+      mode === 'review'
+        ? `[넘겨받은 작업 — ${fromName}가 한 작업을 리뷰해 주세요]`
+        : `[넘겨받은 작업 — ${fromName}가 하던 작업을 이어서 해 주세요]`,
+      '',
+      '사용자의 요청:',
+      users.join('\n') || '(없음)',
+      '',
+      `${fromName}의 마지막 답변:`,
+      lastFrom ? agentText(lastFrom).slice(0, 5000) || '(글 없음)' : '(없음)',
+    ];
+    if (status) lines.push('', '현재 변경 상태(git status --short):', status);
+    if (stat) lines.push('', '변경 통계(git diff --stat HEAD):', stat);
+    lines.push('');
+    if (mode === 'review') {
+      lines.push(
+        '지시: `git diff`(새 파일은 `git status`로)로 변경을 직접 확인하고 리뷰해 주세요.',
+        '요청을 제대로 이뤘는지, 버그, 빠진 처리, 기존 동작을 깨뜨리는지를 봅니다. 요청 범위 밖의 극단적인 경우나 취향 문제는 "사소함"으로 둡니다.',
+        '파일은 고치지 마세요. 결과는 한국어로, "꼭 고칠 것"과 "사소함"으로 나눠 파일:줄과 함께 정리해 주세요.',
+      );
+    } else {
+      lines.push('지시: 위 맥락을 이어받아 남은 작업을 계속해 주세요. 무엇을 했는지 마지막에 짧게 정리해 주세요.');
+    }
+    if (note?.trim()) lines.push('', `사용자가 덧붙인 말: ${note.trim()}`);
+    return lines.join('\n');
+  }
+
+  stop(chatId: string) {
+    const p = this.procs.get(chatId);
+    if (p) p.kill('SIGTERM');
+  }
+
+  private run(c: Chat, agent: AgentName, prompt: string, perm: Permission) {
+    // Claude 앱·터미널이 이 세션을 열어 두고 있으면 섞이지 않게 대화를 갈라(fork) 새 세션으로 이어 간다
+    if (agent === 'claude' && c.claudeSession && !c.fork) {
+      const own = new Set([...this.procs.values()].map((p) => p.pid).filter((x): x is number => typeof x === 'number'));
+      if (claudeSessionHeldElsewhere(c.claudeSession, own)) {
+        c.fork = { agent: 'claude', session: c.claudeSession };
+        c.claudeSession = undefined;
+        this.push(c, {
+          id: rid(),
+          kind: 'notice',
+          at: Date.now(),
+          text: 'Claude 앱(또는 터미널)이 이 대화를 열어 두고 있어서, 맥락이 섞이지 않게 대화를 갈라(fork) 새 대화로 이어 갈게요. Claude 앱의 원래 대화에는 여기서 보낸 말이 보이지 않아요.',
+        });
+      }
+    }
+    const item: ChatItem = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: c.models?.[agent] };
+    this.push(c, item);
+    const fail = (msg: string) => {
+      item.status = 'error';
+      item.error = msg;
+      item.endedAt = Date.now();
+      this.emitItem(c, item, true);
+    };
+
+    let cmd: string;
+    let args: string[];
+    if (agent === 'claude') {
+      cmd = 'claude';
+      args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...claudePermArgs(perm, Boolean(c.chrome))];
+      if (c.chrome) args.push('--chrome');
+      if (c.models?.claude) args.push('--model', c.models.claude);
+      if (c.fork?.agent === 'claude' && !c.claudeSession) args.push('--resume', c.fork.session, '--fork-session');
+      else if (c.claudeSession) args.push('--resume', c.claudeSession);
+    } else {
+      cmd = 'codex';
+      const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${CODEX_SANDBOX[perm]}"`, ...(c.models?.codex ? ['-m', c.models.codex] : [])];
+      if (c.fork?.agent === 'codex' && !c.codexThread) args = ['exec', 'fork', ...common, c.fork.session, prompt];
+      else args = c.codexThread ? ['exec', 'resume', ...common, c.codexThread, prompt] : ['exec', ...common, '-C', c.cwd, prompt];
+    }
+    // 갈라 시작하는 건 첫 턴 한 번뿐
+    if (c.fork?.agent === agent) c.fork = undefined;
+
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd, args, { cwd: c.cwd, env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      fail(String(e));
+      return;
+    }
+    this.procs.set(c.id, child);
+    this.emit('list');
+
+    const parse = agent === 'claude' ? this.claudeParser(c, item) : this.codexParser(c, item);
+    let buf = '';
+    let stderr = '';
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (chunk: string) => {
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          parse(JSON.parse(line));
+        } catch {
+          // JSON이 아닌 줄은 무시
+        }
+      }
+    });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (d: string) => {
+      stderr = (stderr + d).slice(-8000);
+    });
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      this.procs.delete(c.id);
+      const how = cmd === 'claude' ? 'npm install -g @anthropic-ai/claude-code' : 'brew install codex';
+      fail(err.code === 'ENOENT' ? `'${cmd}' 명령을 찾지 못했어요 → ${how}` : String(err));
+      this.emit('list');
+    });
+    child.on('close', (code, signal) => {
+      this.procs.delete(c.id);
+      if (item.status === 'running') {
+        if (signal) item.status = 'stopped';
+        else if (code === 0) item.status = 'done';
+        else {
+          item.status = 'error';
+          let msg = summarize(stderr.trim().split('\n').slice(-3).join(' ') || `종료 코드 ${code}`, 300);
+          if (/not logged in|\/login/i.test(msg)) msg += ' → 터미널에서 `claude auth login`으로 로그인해 주세요.';
+          item.error ??= msg;
+        }
+      }
+      // Codex 앱이 이 스레드를 열어 두고 있으면(스레드에 쓰는 쪽은 한 곳만 허용) 이어 쓸 수 없다.
+      // 이때는 대화를 갈라(fork) 새 스레드로 한 번만 다시 보낸다
+      const conflict = /active writer|thread-store conflict/i.test(`${item.error ?? ''} ${stderr}`);
+      if (agent === 'codex' && item.status === 'error' && conflict && c.codexThread && !c.fork) {
+        const original = c.codexThread;
+        Object.assign(item, {
+          kind: 'notice',
+          parts: undefined,
+          status: undefined,
+          error: undefined,
+          text: 'Codex 앱이 이 대화를 열어 두고 있어서 같은 스레드에 이어 쓸 수 없어요. 대화를 갈라(fork) 새 스레드로 이어 갈게요. Codex 앱의 원래 대화에는 여기서 보낸 말이 보이지 않아요.',
+        } satisfies Partial<ChatItem>);
+        this.emitItem(c, item, true);
+        c.fork = { agent: 'codex', session: original };
+        c.codexThread = undefined;
+        this.run(c, agent, prompt, perm);
+        return;
+      }
+      item.endedAt = Date.now();
+      this.emitItem(c, item, true);
+      this.emit('list');
+      this.emit('turnEnd', { chatId: c.id, item });
+      this.reportToParent(c, item);
+    });
+  }
+
+  /** 하위 대화의 답변이 끝나면 부모 대화에 결과 카드를 남긴다 */
+  private reportToParent(c: Chat, item: ChatItem) {
+    const parent = c.parentId ? this.chats.get(c.parentId) : undefined;
+    if (!parent) return;
+    const text = item.status === 'error' ? item.error : summarize(agentText(item), 220);
+    const card = parent.items.find((i) => i.id === c.parentCard);
+    if (card) {
+      // 같은 카드를 고쳐 쓴다(부모 대화가 하위 대화 알림으로 길어지지 않게)
+      Object.assign(card, { agent: item.agent, status: item.status, text, endedAt: Date.now(), childTitle: c.title });
+      this.emitItem(parent, card, true);
+    } else {
+      const fresh: ChatItem = { id: rid(), kind: 'child', at: Date.now(), agent: item.agent, childId: c.id, childTitle: c.title, status: item.status, text };
+      c.parentCard = fresh.id;
+      this.push(parent, fresh);
+    }
+  }
+
+  private claudeParser(c: Chat, item: ChatItem) {
+    const textIndex = new Map<string, number>(); // "메시지ID:블록번호" → parts 위치
+    const streamed = new Set<string>(); // 글이 조각으로 들어온 메시지
+    const tools = new Set<string>();
+    let msgId = '';
+    return (ev: any) => {
+      if (ev.session_id && ev.type === 'system' && ev.subtype === 'init') {
+        c.claudeSession = ev.session_id;
+        recordClaudeSkills(ev.skills); // 입력칸 "/" 목록용
+        if (typeof ev.model === 'string') item.model = ev.model;
+      }
+      if (ev.parent_tool_use_id) return; // 하위 에이전트 내부 대화는 넣지 않는다
+      if (ev.type === 'stream_event') {
+        const e = ev.event;
+        if (e?.type === 'message_start') msgId = e.message?.id ?? '';
+        else if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
+          const key = `${msgId}:${e.index}`;
+          let at = textIndex.get(key);
+          if (at === undefined) {
+            item.parts!.push({ type: 'text', text: '' });
+            at = item.parts!.length - 1;
+            textIndex.set(key, at);
+          }
+          (item.parts![at] as { type: 'text'; text: string }).text += e.delta.text;
+          streamed.add(msgId);
+          this.emitItem(c, item);
+        }
+      } else if (ev.type === 'assistant') {
+        const m = ev.message;
+        for (const b of m?.content ?? []) {
+          if (b.type === 'tool_use' && !tools.has(b.id)) {
+            tools.add(b.id);
+            item.parts!.push({ type: 'tool', label: describeClaudeTool(b.name, b.input) });
+          } else if (b.type === 'text' && !streamed.has(m.id) && b.text) {
+            item.parts!.push({ type: 'text', text: b.text });
+          }
+        }
+        this.emitItem(c, item);
+      } else if (ev.type === 'result') {
+        if (ev.session_id) c.claudeSession = ev.session_id;
+        item.costUsd = ev.total_cost_usd;
+        if (ev.is_error || ev.subtype !== 'success') {
+          item.status = 'error';
+          item.error = summarize(String(ev.result ?? ev.subtype ?? '오류'), 400);
+          if (/not logged in|\/login/i.test(item.error)) item.error += ' → 터미널에서 `claude auth login`으로 로그인해 주세요.';
+        } else {
+          item.status = 'done';
+          if (!agentText(item) && typeof ev.result === 'string') item.parts!.push({ type: 'text', text: ev.result });
+        }
+        this.emitItem(c, item, true);
+      }
+    };
+  }
+
+  private codexParser(c: Chat, item: ChatItem) {
+    const textIndex = new Map<string, number>();
+    return (ev: any) => {
+      if (ev.type === 'thread.started' && ev.thread_id) c.codexThread = ev.thread_id;
+      else if (ev.type === 'item.started' && ev.item?.type === 'command_execution') {
+        item.parts!.push({ type: 'tool', label: `exec  ${summarize(shellCmd(String(ev.item.command ?? '')), 160)}` });
+        this.emitItem(c, item);
+      } else if ((ev.type === 'item.completed' || ev.type === 'item.updated') && ev.item) {
+        const it = ev.item;
+        if (it.type === 'agent_message' && typeof it.text === 'string') {
+          const at = textIndex.get(it.id);
+          if (at === undefined) {
+            item.parts!.push({ type: 'text', text: it.text });
+            textIndex.set(it.id, item.parts!.length - 1);
+          } else (item.parts![at] as { type: 'text'; text: string }).text = it.text;
+          this.emitItem(c, item);
+        } else if (it.type === 'file_change' && ev.type === 'item.completed') {
+          for (const ch of it.changes ?? []) item.parts!.push({ type: 'tool', label: `${ch.kind ?? 'edit'}  ${path.basename(String(ch.path ?? ''))}` });
+          this.emitItem(c, item);
+        }
+      } else if (ev.type === 'turn.failed' || ev.type === 'error') {
+        item.status = 'error';
+        item.error = summarize(String(ev.error?.message ?? ev.message ?? '오류'), 400);
+        this.emitItem(c, item, true);
+      } else if (ev.type === 'turn.completed') {
+        if (item.status === 'running') item.status = 'done';
+        this.emitItem(c, item, true);
+      }
+    };
+  }
+}
