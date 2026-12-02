@@ -108,6 +108,17 @@ export function App() {
     [notify],
   );
 
+  // 화면을 바꾸지 않고 대화만 불러 둔다(사이드 채팅). 이후로는 실시간 이벤트로 갱신된다
+  const loadChat = useCallback(
+    (id: string) => {
+      api
+        .chat(id)
+        .then((c) => setCache((prev) => ({ ...prev, [id]: c })))
+        .catch((e) => notify(String((e as Error).message)));
+    },
+    [notify],
+  );
+
   // 앱(Swift)이 알림을 눌렀을 때 대화를 열 수 있게 열어 둔다
   useEffect(() => {
     (window as unknown as { aiStatusOpen?: (id: string) => void }).aiStatusOpen = (id) => void openChat(id);
@@ -206,6 +217,8 @@ export function App() {
             onOpenChat={openChat}
             models={models}
             parentTitle={cache[view.id].parentId ? meta[cache[view.id].parentId!]?.title : undefined}
+            cache={cache}
+            loadChat={loadChat}
           />
         )}
         {view.type === 'chat' && !cache[view.id] && <div className="empty">불러오는 중…</div>}

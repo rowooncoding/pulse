@@ -5,6 +5,7 @@ import { Message } from './Message';
 import { AgentIcon } from './AgentIcon';
 import { Switch } from './Dropdown';
 import { SidePanel } from './SidePanel';
+import { SideChat } from './SideChat';
 
 export function ChatView(p: {
   chat: Chat;
@@ -15,6 +16,9 @@ export function ChatView(p: {
   onOpenChat: (id: string) => void;
   parentTitle?: string;
   models?: ModelOptions;
+  /** 불러온 대화들(사이드 채팅을 찾는다)과 대화 불러오기 */
+  cache: Record<string, Chat>;
+  loadChat: (id: string) => void;
 }) {
   const { chat } = p;
   const [agent, setAgent] = useState<AgentName>(chat.agent);
@@ -41,9 +45,19 @@ export function ChatView(p: {
       p.notify((e as Error).message);
     }
   };
-  // 오른쪽 작업 패널(브랜치 상태·바뀐 코드): 열림·너비를 기억한다
-  const [panel, setPanel] = useState(() => localStorage.getItem('panel-open') === '1');
-  useEffect(() => localStorage.setItem('panel-open', panel ? '1' : '0'), [panel]);
+  // 오른쪽 패널: 작업 상태(브랜치·바뀐 코드) 또는 사이드 채팅. 열린 탭·너비를 기억한다
+  const [panel, setPanel] = useState<'work' | 'side' | null>(() => {
+    const v = localStorage.getItem('panel-open');
+    return v === 'side' ? 'side' : v === '1' || v === 'work' ? 'work' : null;
+  });
+  useEffect(() => localStorage.setItem('panel-open', panel ?? '0'), [panel]);
+  const togglePanel = (t: 'work' | 'side') => setPanel((v) => (v === t ? null : t));
+  // 사이드 채팅: 이 대화를 갈라 따로 묻는 숨은 대화
+  const [sideId, setSideId] = useState(chat.sideId);
+  const sideChat = sideId ? p.cache[sideId] : undefined;
+  useEffect(() => {
+    if (panel === 'side' && sideId && !p.cache[sideId]) p.loadChat(sideId);
+  }, [panel, sideId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [panelW, setPanelW] = useState(() => Number(localStorage.getItem('panel-w')) || 460);
   const split = useRef<HTMLDivElement>(null);
   const startResize = (e: ReactPointerEvent) => {
@@ -93,10 +107,14 @@ export function ChatView(p: {
 
   useEffect(() => setTitle(p.meta?.title ?? chat.title), [p.meta?.title, chat.title]);
 
+  // 입력창 뒤로 가려진 글이 있는지(위로 스크롤했을 때). 있을 때만 입력창 뒤를 흐리게 한다
+  const [covered, setCovered] = useState(false);
+  const measure = (el: HTMLDivElement) => setCovered(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
   // 맨 아래를 보고 있을 때만 새 글을 따라 내려간다
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el) measure(el);
   });
 
   const handoff = async (mode: HandoffMode) => {
@@ -112,6 +130,18 @@ export function ChatView(p: {
   };
 
   const hasAgentReply = chat.items.some((i) => i.kind === 'agent' && i.status !== 'running');
+
+  const panelTabs = (
+    <div className="sp-tabs" role="tablist" aria-label="오른쪽 패널">
+      <button role="tab" aria-selected={panel === 'side'} className={panel === 'side' ? 'on' : ''} onClick={() => setPanel('side')}>
+        사이드 채팅
+        {sideChat?.items.some((i) => i.kind === 'agent' && i.status === 'running') && <span className="sp-live" aria-label="답변 중" />}
+      </button>
+      <button role="tab" aria-selected={panel === 'work'} className={panel === 'work' ? 'on' : ''} onClick={() => setPanel('work')}>
+        작업 상태
+      </button>
+    </div>
+  );
 
   return (
     <div className="chat">
@@ -171,10 +201,22 @@ export function ChatView(p: {
         </div>
         <div className="head-actions">
           <button
-            className={`btn ghost panel-btn ${panel ? 'on' : ''}`}
-            onClick={() => setPanel((v) => !v)}
+            className={`btn ghost panel-btn ${panel === 'side' ? 'on' : ''}`}
+            onClick={() => togglePanel('side')}
+            title="본 대화는 그대로 두고 따로 물어보기(본 대화 내용을 알고 답해요)"
+            aria-pressed={panel === 'side'}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M2.5 3.5h7a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H6l-2.5 2v-2h-1A1.5 1.5 0 0 1 1 9V5a1.5 1.5 0 0 1 1.5-1.5Z" />
+              <path d="M13 6.5h.5A1.5 1.5 0 0 1 15 8v3.5a1.5 1.5 0 0 1-1.5 1.5H13v1.5L11 13" />
+            </svg>
+            사이드 채팅
+          </button>
+          <button
+            className={`btn ghost panel-btn ${panel === 'work' ? 'on' : ''}`}
+            onClick={() => togglePanel('work')}
             title="오른쪽에 브랜치 상태와 바뀐 코드 보기"
-            aria-pressed={panel}
+            aria-pressed={panel === 'work'}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
@@ -273,6 +315,7 @@ export function ChatView(p: {
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          measure(el);
         }}
       >
         <div className="messages-inner" aria-live="polite">
@@ -282,7 +325,7 @@ export function ChatView(p: {
         </div>
       </div>
 
-      <div className="composer-wrap" ref={composerRef}>
+      <div className={`composer-wrap ${covered ? 'covered' : ''}`} ref={composerRef}>
         {busyElsewhere && <div className="banner">이 세션은 원래 앱에서 아직 실행 중이에요. 끝나면 여기서 이어서 말할 수 있어요.</div>}
         <Composer
           cwd={chat.cwd}
@@ -300,10 +343,15 @@ export function ChatView(p: {
           running={running}
           onStop={() => api.stop(chat.id).catch((e) => p.notify(e.message))}
           disabledReason={busyElsewhere ? '원래 앱에서 실행 중이라 보기만 할 수 있어요' : undefined}
-          onSend={async (text) => {
+          queue={p.meta?.queue}
+          onUnqueue={(id, send) => {
+            if (send) stick.current = true;
+            api.unqueue(chat.id, id, send).catch((e) => p.notify(e.message));
+          }}
+          onSend={async (text, mode) => {
             try {
               stick.current = true;
-              await api.send(chat.id, { agent, permission: perm, text, model: models[agent] ?? '', chrome, viaApp });
+              await api.send(chat.id, { agent, permission: perm, text, model: models[agent] ?? '', chrome, viaApp, mode });
             } catch (e) {
               p.notify((e as Error).message);
               throw e;
@@ -315,7 +363,24 @@ export function ChatView(p: {
       {panel && (
         <div className="sp-wrap" style={{ width: panelW }}>
           <div className="sp-resize" onPointerDown={startResize} title="끌어서 너비 바꾸기" aria-hidden />
-          <SidePanel chatId={chat.id} running={running} onClose={() => setPanel(false)} notify={p.notify} />
+          {panel === 'work' ? (
+            <SidePanel chatId={chat.id} running={running} onClose={() => setPanel(null)} notify={p.notify} head={panelTabs} />
+          ) : (
+            <SideChat
+              parentId={chat.id}
+              chat={sideChat}
+              defaultAgent={lastAgent}
+              model={(a) => models[a] ?? ''}
+              onCreated={(id) => {
+                setSideId(id);
+                p.loadChat(id);
+              }}
+              onReset={() => setSideId(undefined)}
+              notify={p.notify}
+              head={panelTabs}
+              onClose={() => setPanel(null)}
+            />
+          )}
         </div>
       )}
       </div>

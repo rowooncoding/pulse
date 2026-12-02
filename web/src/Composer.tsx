@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, type AgentName, type ModelOptions, type Permission, type SkillInfo } from './api';
+import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, type AgentName, type ModelOptions, type Permission, type QueuedMsg, type SkillInfo } from './api';
 import { Dropdown, Icons, Switch, type Option } from './Dropdown';
 
 const SOURCE_LABEL: Record<SkillInfo['source'], string> = { user: '내 스킬', project: '이 저장소', plugin: '플러그인', system: '기본' };
@@ -16,8 +16,12 @@ export function Composer(p: {
   onAgent: (a: AgentName) => void;
   permission: Permission;
   onPermission: (x: Permission) => void;
-  onSend: (text: string) => Promise<void> | void;
+  /** now: Enter(답변 중이면 지금 답변에 끼워 넣기) · queue: ⌘Enter(답변이 끝나면 보내기) */
+  onSend: (text: string, mode: 'now' | 'queue') => Promise<void> | void;
   running?: boolean;
+  /** 답변이 끝나면 보낼 말 목록과 빼기·바로 보내기 */
+  queue?: QueuedMsg[];
+  onUnqueue?: (id: string, send: boolean) => void;
   onStop?: () => void;
   disabledReason?: string;
   placeholder?: string;
@@ -95,16 +99,18 @@ export function Composer(p: {
     if (p.autoFocus) ref.current?.focus();
   }, [p.autoFocus]);
 
-  const blocked = Boolean(p.disabledReason) || p.running || sending;
-  const send = async () => {
+  const blocked = Boolean(p.disabledReason) || sending;
+  const send = async (mode: 'now' | 'queue' = 'now') => {
     const t = text.trim();
     if (!t || blocked) return;
     setSending(true);
+    // 먼저 비운다: 보내는 동안 새로 쓴 글이 응답 뒤에 지워지지 않게
+    setText('');
     try {
-      await p.onSend(t);
-      setText('');
+      await p.onSend(t, mode);
     } catch {
-      // 실패하면 입력한 글을 그대로 둔다(알림은 보내는 쪽에서 띄운다)
+      // 실패하면 보낸 글을 되돌려 놓는다(그 사이 새로 쓴 글이 있으면 그 앞에)(알림은 보내는 쪽에서 띄운다)
+      setText((cur) => (cur.trim() ? `${t}\n${cur}` : t));
     } finally {
       setSending(false);
       ref.current?.focus();
@@ -113,6 +119,27 @@ export function Composer(p: {
 
   return (
     <div className={`composer ${p.agent} ${p.running ? 'running' : ''}`}>
+      {p.queue && p.queue.length > 0 && (
+        <ul className="queue" aria-label="답변이 끝나면 보낼 말">
+          {p.queue.map((q) => (
+            <li key={q.id} className={`queue-item ${q.agent}`}>
+              <span className="queue-ico" aria-hidden>
+                ⏎
+              </span>
+              <span className="queue-text" title={q.text}>
+                {q.text}
+              </span>
+              <span className="queue-when">{q.now ? '곧 보냄' : p.running ? '끝나면 보냄' : '대기 중'}</span>
+              <button className="queue-btn" title="기다리지 않고 지금 보내기" onClick={() => p.onUnqueue?.(q.id, true)}>
+                지금 보내기
+              </button>
+              <button className="queue-btn x" title="보내지 않기" aria-label="보내지 않기" onClick={() => p.onUnqueue?.(q.id, false)}>
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {menuOpen && (
         <div className="sk-menu" role="presentation">
           <div className="sk-head">
@@ -145,7 +172,10 @@ export function Composer(p: {
         ref={ref}
         value={text}
         rows={1}
-        placeholder={p.disabledReason ?? p.placeholder ?? `${AGENT_LABEL[p.agent]}에게 보낼 말 — / 스킬, Enter 보내기, Shift+Enter 줄바꿈`}
+        placeholder={
+          p.disabledReason ??
+          (p.running ? '답변 중에도 보낼 수 있어요 — Enter 지금 보내기 · ⌘Enter 끝나면 보내기' : (p.placeholder ?? `${AGENT_LABEL[p.agent]}에게 보낼 말 — / 스킬, Enter 보내기, Shift+Enter 줄바꿈`))
+        }
         disabled={Boolean(p.disabledReason)}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -174,7 +204,8 @@ export function Composer(p: {
           // 한글 조합 중 Enter는 글자를 확정하는 키라 보내지 않는다(마지막 글자 중복·누락 방지)
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
             e.preventDefault();
-            void send();
+            // ⌘Enter: 답변 중이면 끝난 뒤에 보내도록 기다리게 둔다
+            void send((e.metaKey || e.ctrlKey) && p.running ? 'queue' : 'now');
           }
         }}
       />
@@ -230,13 +261,24 @@ export function Composer(p: {
         )}
         {p.extra}
         <span className="grow" />
-        {p.running ? (
-          <button className="btn stop" onClick={p.onStop}>
-            ■ 멈추기
+        {p.running && text.trim() && (
+          <button className="btn ghost queue-send" disabled={blocked} onClick={() => void send('queue')} title="지금 답변이 끝나면 보내요">
+            끝나면 <kbd>⌘↵</kbd>
           </button>
-        ) : (
-          <button className={`btn send ${p.agent}`} disabled={!text.trim() || blocked} onClick={() => void send()}>
-            보내기 ↵
+        )}
+        {p.running && (
+          <button className={`btn stop ${text.trim() ? 'icon' : ''}`} onClick={p.onStop} title="지금 답변 멈추기">
+            ■{text.trim() ? '' : ' 멈추기'}
+          </button>
+        )}
+        {(!p.running || text.trim()) && (
+          <button
+            className={`btn send ${p.agent}`}
+            disabled={!text.trim() || blocked}
+            onClick={() => void send('now')}
+            title={p.running ? '지금 답변에 바로 끼워 넣어요(Claude는 다음 단계에서 읽고, Codex는 멈춘 뒤 이어서 답해요)' : undefined}
+          >
+            {p.running ? '지금' : '보내기'} <kbd>↵</kbd>
           </button>
         )}
       </div>

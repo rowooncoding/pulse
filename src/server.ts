@@ -99,7 +99,7 @@ export function serve(opts: { port: number; token: string }) {
   // 채팅 답변이 끝나면 앱이 알림을 보내게 한다
   chats.on('turnEnd', ({ chatId, item }) => {
     const c = chats.get(chatId);
-    if (!c) return;
+    if (!c || c.side) return; // 사이드 채팅은 알리지 않는다
     process.stdout.write(`${JSON.stringify({ action: 'chatDone', chatId, title: c.title, agent: item.agent, status: item.status })}\n`);
   });
 
@@ -276,7 +276,24 @@ export function serve(opts: { port: number; token: string }) {
       if (m && m[2] === 'send') {
         const text = String(body.text ?? '').trim();
         if (!text) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
-        chats.send(m[1], { agent, text, permission, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
+        // mode: now(Enter) = 답변 중이면 끼워 넣기·멈추고 보내기, queue(⌘Enter) = 답변이 끝나면 보내기
+        const o = { agent, text, permission, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
+        if (body.mode === 'queue') chats.enqueue(m[1], o);
+        else chats.sendNow(m[1], o);
+        return json(res, 200, { ok: true });
+      }
+      if (m && m[2] === 'unqueue') {
+        chats.unqueue(m[1], String(body.qid ?? ''), body.send === true);
+        return json(res, 200, { ok: true });
+      }
+      if (m && m[2] === 'side') {
+        const text = String(body.text ?? '').trim();
+        if (!text) return json(res, 400, { error: '물어볼 말을 입력해 주세요' });
+        const c = chats.side(m[1], { agent, text, model: model(body), fresh: body.fresh === true });
+        return json(res, 200, { id: c.id });
+      }
+      if (m && m[2] === 'sidereset') {
+        chats.sideReset(m[1]);
         return json(res, 200, { ok: true });
       }
       if (m && m[2] === 'handoff') {

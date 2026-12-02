@@ -53,7 +53,25 @@ export interface ChatItem {
   prompt?: string;
   /** 다른 앱 기록에서 가져온 항목 */
   imported?: boolean;
+  /** user: 답변 도중에 바로 보낸 말(그 답변에 끼워 넣었다) */
+  steer?: boolean;
 }
+
+/** 답변이 끝나면 보낼 말(⌘Enter로 대기) */
+export interface QueuedMsg {
+  id: string;
+  at: number;
+  text: string;
+  agent: AgentName;
+  permission: Permission;
+  model?: string;
+  chrome?: boolean;
+  viaApp?: boolean;
+  /** 지금 답변을 멈추고 바로 보낼 말(Codex처럼 끼워 넣을 수 없는 경우) */
+  now?: boolean;
+}
+
+type SendOpts = { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean };
 
 export interface Chat {
   id: string;
@@ -90,6 +108,12 @@ export interface Chat {
   viaApp?: boolean;
   /** 폴더 없이 시작한 대화(빈 작업 공간에서 작업) */
   scratch?: boolean;
+  /** 사이드 채팅: 부모 대화를 갈라 따로 묻는 숨은 대화(목록에 안 보이고, 부모에 알림을 남기지 않는다) */
+  side?: boolean;
+  /** 이 대화의 사이드 채팅 ID */
+  sideId?: string;
+  /** 답변이 끝나면 차례로 보낼 말 */
+  queue?: QueuedMsg[];
   items: ChatItem[];
 }
 
@@ -116,6 +140,8 @@ export interface ChatMeta {
   scratch?: boolean;
   /** 이 대화 전용 워크트리가 있는지 */
   worktree?: boolean;
+  /** 답변이 끝나면 보낼 말 */
+  queue?: QueuedMsg[];
 }
 
 const CHAT_DIR = path.join(os.homedir(), '.ai-status', 'chats');
@@ -227,6 +253,8 @@ export function agentText(item: ChatItem): string {
 export class ChatManager extends EventEmitter {
   private chats = new Map<string, Chat>();
   private procs = new Map<string, ChildProcess>();
+  /** 실행 중인 Claude 턴에 말을 끼워 넣는 함수(표준 입력이 열려 있는 동안) */
+  private inputs = new Map<string, { agent: AgentName; inject: (text: string) => void }>();
   /** Codex 앱으로 보낸 턴: 세션 기록을 따라 읽는 중(멈출 때 쓰는 함수) */
   private watchers = new Map<string, () => void>();
   private saveTimers = new Map<string, NodeJS.Timeout>();
@@ -234,6 +262,8 @@ export class ChatManager extends EventEmitter {
 
   constructor() {
     super();
+    // 답변이 끝나면 대기열의 다음 말을 보낸다
+    this.on('turnEnd', ({ chatId, item }: { chatId: string; item: ChatItem }) => setImmediate(() => this.drain(chatId, item.status)));
     fs.mkdirSync(CHAT_DIR, { recursive: true });
     for (const f of fs.readdirSync(CHAT_DIR)) {
       if (!f.endsWith('.json')) continue;
@@ -255,6 +285,7 @@ export class ChatManager extends EventEmitter {
 
   list(): ChatMeta[] {
     return [...this.chats.values()]
+      .filter((c) => !c.side)
       .map((c) => {
         const last = [...c.items].reverse().find((i) => i.kind === 'agent');
         const lastUser = [...c.items].reverse().find((i) => i.kind === 'user');
@@ -276,6 +307,7 @@ export class ChatManager extends EventEmitter {
           archived: c.archived,
           scratch: c.scratch,
           worktree: ownsWorktree(c),
+          queue: c.queue?.length ? c.queue : undefined,
         };
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -569,6 +601,7 @@ export class ChatManager extends EventEmitter {
   remove(id: string, withWorktree = false) {
     this.stop(id);
     const c = this.chats.get(id);
+    if (c?.sideId && this.chats.has(c.sideId)) this.remove(c.sideId);
     if (c && withWorktree) {
       // 워크트리 대화면 워크트리·브랜치를, 폴더 없이 시작한 대화면 빈 작업 공간 폴더를 함께 지운다
       if (c.scratch && c.cwd.startsWith(SCRATCH_DIR + path.sep)) {
@@ -585,7 +618,7 @@ export class ChatManager extends EventEmitter {
     this.emit('list');
   }
 
-  send(chatId: string, o: { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean }) {
+  send(chatId: string, o: SendOpts) {
     const c = this.chats.get(chatId);
     if (!c) throw new Error('대화를 찾지 못했어요');
     if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
@@ -598,6 +631,133 @@ export class ChatManager extends EventEmitter {
     // 화면에는 사용자가 쓴 말만, 에이전트에는 맥락을 붙인 지시문(prompt)을 보낸다
     this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text });
     this.run(c, o.agent, o.prompt ?? o.text, o.permission);
+  }
+
+  /**
+   * 바로 보내기(Enter). 답변 중이 아니면 그냥 보낸다.
+   * 답변 중인 Claude에는 지금 턴에 끼워 넣는다(도구를 다 쓰고 다음 단계로 넘어갈 때 읽는다).
+   * 끼워 넣을 수 없으면(Codex·에이전트를 바꿨을 때) 지금 답변을 멈추고 이어서 보낸다.
+   * Codex 앱으로 보낸 턴은 앱이 처리 중이라 멈출 수 없어 끝난 뒤 보낸다.
+   */
+  sendNow(chatId: string, o: SendOpts) {
+    const c = this.chats.get(chatId);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    if (!this.isRunning(chatId)) return this.send(chatId, o);
+    const input = this.inputs.get(chatId);
+    if (input && input.agent === o.agent && !o.prompt) {
+      c.permission = o.permission;
+      input.inject(o.text);
+      return;
+    }
+    if (this.watchers.has(chatId)) {
+      this.enqueue(chatId, o);
+      return;
+    }
+    this.enqueue(chatId, o, true);
+    this.stop(chatId);
+  }
+
+  /** 답변이 끝나면 보내기(⌘Enter). front면 맨 앞에, 멈춘 뒤에도 바로 보낸다 */
+  enqueue(chatId: string, o: SendOpts, now = false): QueuedMsg | undefined {
+    const c = this.chats.get(chatId);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    if (!this.isRunning(chatId) && !c.queue?.length) {
+      this.send(chatId, o);
+      return undefined;
+    }
+    const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined };
+    c.queue = now ? [q, ...(c.queue ?? [])] : [...(c.queue ?? []), q];
+    this.touch(c);
+    this.emit('list');
+    if (!this.isRunning(chatId)) this.drain(chatId, 'done');
+    return q;
+  }
+
+  /** 대기열에서 빼기. send면 빼서 바로 보낸다(답변 중이면 끼워 넣기) */
+  unqueue(chatId: string, qid: string, send = false) {
+    const c = this.chats.get(chatId);
+    const q = c?.queue?.find((x) => x.id === qid);
+    if (!c || !q) return;
+    c.queue = c.queue!.filter((x) => x.id !== qid);
+    this.touch(c);
+    this.emit('list');
+    if (send) this.sendNow(chatId, q);
+  }
+
+  /** 답변이 끝났을 때 대기열의 다음 말을 보낸다. 멈췄거나 오류면 기다린다(바로 보낼 말은 예외) */
+  private drain(chatId: string, status?: ChatItem['status']) {
+    const c = this.chats.get(chatId);
+    if (!c?.queue?.length || this.isRunning(chatId)) return;
+    if (status !== 'done' && !c.queue[0].now) return;
+    const [q, ...rest] = c.queue;
+    c.queue = rest;
+    this.touch(c);
+    this.emit('list');
+    try {
+      this.send(chatId, q);
+    } catch {
+      // 보내지 못하면 버린다(대화가 지워진 경우 등)
+    }
+  }
+
+  /** 사이드 채팅을 지운다(다음 질문은 지금 시점에서 새로 갈라 시작) */
+  sideReset(parentId: string) {
+    const parent = this.chats.get(parentId);
+    if (!parent?.sideId) return;
+    this.remove(parent.sideId);
+    parent.sideId = undefined;
+    this.touch(parent);
+  }
+
+  /**
+   * 사이드 채팅: 지금 대화를 갈라(fork) 따로 묻는다. 본 대화의 맥락은 알지만, 여기서 나눈 말은 본 대화에 남지 않는다.
+   * 읽기 전용으로 답하고, 본 대화가 답변 중이어도 물을 수 있다. fresh면 지금 시점에서 새로 갈라 시작한다.
+   */
+  side(parentId: string, o: { agent: AgentName; text: string; model?: string; fresh?: boolean }): Chat {
+    const parent = this.chats.get(parentId);
+    if (!parent) throw new Error('대화를 찾지 못했어요');
+    let c = parent.sideId ? this.chats.get(parent.sideId) : undefined;
+    if (c && (o.fresh || c.agent !== o.agent)) {
+      this.remove(c.id);
+      c = undefined;
+    }
+    if (c) {
+      if (this.isRunning(c.id)) this.sendNow(c.id, { agent: o.agent, text: o.text, permission: 'read', model: o.model });
+      else this.send(c.id, { agent: o.agent, text: o.text, permission: 'read', model: o.model });
+      return c;
+    }
+    const id = `c${Date.now().toString(36)}${rid()}`;
+    c = {
+      id,
+      title: `사이드 · ${parent.title}`,
+      cwd: parent.cwd,
+      project: parent.project,
+      repo: parent.repo,
+      branch: parent.branch,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      agent: o.agent,
+      permission: 'read',
+      parentId,
+      side: true,
+      scratch: parent.scratch,
+      items: [],
+    };
+    const session = o.agent === 'claude' ? parent.claudeSession : parent.codexThread;
+    if (session) c.fork = { agent: o.agent, session };
+    parent.sideId = id;
+    this.touch(parent);
+    this.chats.set(id, c);
+    const head = '[사이드 채팅 — 본 대화와 따로 묻는 질문이에요. 파일은 고치지 말고 질문에만 답해 주세요]';
+    let prompt = `${head}\n\n${o.text}`;
+    if (!session) {
+      // 이 에이전트의 세션이 아직 없으면 본 대화의 최근 내용을 붙여 보낸다
+      const users = parent.items.filter((i) => i.kind === 'user').slice(-3).map((i) => `- ${i.text}`);
+      const last = [...parent.items].reverse().find((i) => i.kind === 'agent');
+      prompt = [head, '', '본 대화의 최근 요청:', users.join('\n') || '(없음)', '', '본 대화의 마지막 답변:', last ? agentText(last).slice(0, 4000) || '(글 없음)' : '(없음)', '', '질문:', o.text].join('\n');
+    }
+    this.send(id, { agent: o.agent, text: o.text, permission: 'read', model: o.model ?? parent.models?.[o.agent], prompt });
+    return c;
   }
 
   /** 다른 에이전트에게 넘긴다: 리뷰 요청이면 읽기 전용으로 */
@@ -677,18 +837,21 @@ export class ChatManager extends EventEmitter {
       void this.runViaCodexApp(c, item, prompt, perm);
       return;
     }
+    // 지금 글을 받는 답변 항목. Claude 턴에 말을 끼워 넣으면 새 항목으로 바뀐다
+    const cur = { item };
     const fail = (msg: string) => {
-      item.status = 'error';
-      item.error = msg;
-      item.endedAt = Date.now();
-      this.emitItem(c, item, true);
+      cur.item.status = 'error';
+      cur.item.error = msg;
+      cur.item.endedAt = Date.now();
+      this.emitItem(c, cur.item, true);
     };
 
     let cmd: string;
     let args: string[];
     if (agent === 'claude') {
       cmd = 'claude';
-      args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...claudePermArgs(perm, Boolean(c.chrome))];
+      // 지시문은 표준 입력(stream-json)으로 보낸다: 답변 중에 들어온 말을 같은 턴에 끼워 넣을 수 있다
+      args = ['-p', '--input-format', 'stream-json', '--replay-user-messages', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...claudePermArgs(perm, Boolean(c.chrome))];
       if (c.chrome) args.push('--chrome');
       if (c.models?.claude) args.push('--model', c.models.claude);
       if (c.fork?.agent === 'claude' && !c.claudeSession) args.push('--resume', c.fork.session, '--fork-session');
@@ -704,15 +867,48 @@ export class ChatManager extends EventEmitter {
 
     let child: ChildProcess;
     try {
-      child = spawn(cmd, args, { cwd: c.cwd, env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd: c.cwd, env: agentEnv(), stdio: [agent === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     } catch (e) {
       fail(String(e));
       return;
     }
     this.procs.set(c.id, child);
+
+    // Claude: 보낸 말 수와 Claude가 읽어 간 말 수(--replay-user-messages로 돌려받는다). 다 읽었으면 턴이 끝날 때 입력을 닫는다
+    let sent = 0;
+    let read = 0;
+    const write = (text: string) => {
+      sent++;
+      child.stdin!.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`);
+    };
+    if (agent === 'claude') {
+      child.stdin!.on('error', () => {}); // 이미 끝난 프로세스에 쓰면 나는 오류(EPIPE)는 무시
+      write(prompt);
+      this.inputs.set(c.id, {
+        agent,
+        inject: (text) => {
+          // 지금까지의 답변은 여기서 끊고, 사용자 말 → 이어지는 답변 순서로 보여 준다
+          const prev = cur.item;
+          if (!prev.parts?.length) {
+            // 아직 아무것도 답하지 않았으면 빈 답변을 남기지 않고 그 자리를 사용자 말로 바꾼다
+            const user: ChatItem = { id: prev.id, kind: 'user', at: Date.now(), agent, text, steer: true };
+            for (const k of Object.keys(prev) as (keyof ChatItem)[]) delete prev[k];
+            Object.assign(prev, user);
+            this.emitItem(c, prev, true);
+          } else {
+            if (prev.status === 'running') prev.status = 'done';
+            this.emitItem(c, prev, true);
+            this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent, text, steer: true });
+          }
+          cur.item = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: prev.model };
+          this.push(c, cur.item);
+          write(text);
+        },
+      });
+    }
     this.emit('list');
 
-    const parse = agent === 'claude' ? this.claudeParser(c, item) : this.codexParser(c, item);
+    const parse = agent === 'claude' ? this.claudeParser(c, cur) : this.codexParser(c, item);
     let buf = '';
     let stderr = '';
     child.stdout!.setEncoding('utf8');
@@ -723,11 +919,25 @@ export class ChatManager extends EventEmitter {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
         if (!line) continue;
+        let ev: any;
         try {
-          parse(JSON.parse(line));
+          ev = JSON.parse(line);
         } catch {
-          // JSON이 아닌 줄은 무시
+          continue; // JSON이 아닌 줄은 무시
         }
+        if (agent === 'claude') {
+          if (ev.type === 'user' && ev.isReplay) {
+            read++;
+            continue;
+          }
+          // 턴이 끝났는데 아직 읽지 않은 말이 있으면 Claude가 이어서 답한다(이 결과는 중간 결과)
+          if (ev.type === 'result' && read < sent) continue;
+          if (ev.type === 'result') {
+            this.inputs.delete(c.id);
+            child.stdin!.end();
+          }
+        }
+        parse(ev);
       }
     });
     child.stderr!.setEncoding('utf8');
@@ -736,12 +946,15 @@ export class ChatManager extends EventEmitter {
     });
     child.on('error', (err: NodeJS.ErrnoException) => {
       this.procs.delete(c.id);
+      this.inputs.delete(c.id);
       const how = cmd === 'claude' ? 'npm install -g @anthropic-ai/claude-code' : 'brew install codex';
       fail(err.code === 'ENOENT' ? `'${cmd}' 명령을 찾지 못했어요 → ${how}` : String(err));
       this.emit('list');
     });
     child.on('close', (code, signal) => {
       this.procs.delete(c.id);
+      this.inputs.delete(c.id);
+      const item = cur.item;
       if (item.status === 'running') {
         if (signal) item.status = 'stopped';
         else if (code === 0) item.status = 'done';
@@ -916,6 +1129,7 @@ export class ChatManager extends EventEmitter {
 
   /** 하위 대화의 답변이 끝나면 부모 대화에 결과 카드를 남긴다 */
   private reportToParent(c: Chat, item: ChatItem) {
+    if (c.side) return;
     const parent = c.parentId ? this.chats.get(c.parentId) : undefined;
     if (!parent) return;
     const text = item.status === 'error' ? item.error : summarize(agentText(item), 220);
@@ -931,12 +1145,18 @@ export class ChatManager extends EventEmitter {
     }
   }
 
-  private claudeParser(c: Chat, item: ChatItem) {
+  private claudeParser(c: Chat, cur: { item: ChatItem }) {
     const textIndex = new Map<string, number>(); // "메시지ID:블록번호" → parts 위치
     const streamed = new Set<string>(); // 글이 조각으로 들어온 메시지
     const tools = new Set<string>();
     let msgId = '';
+    let item = cur.item;
     return (ev: any) => {
+      // 말을 끼워 넣어 답변 항목이 바뀌었으면 글 위치 기록을 새로 시작한다
+      if (cur.item !== item) {
+        item = cur.item;
+        textIndex.clear();
+      }
       if (ev.session_id && ev.type === 'system' && ev.subtype === 'init') {
         c.claudeSession = ev.session_id;
         recordClaudeSkills(ev.skills); // 입력칸 "/" 목록용

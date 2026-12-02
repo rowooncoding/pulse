@@ -185,7 +185,14 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
     return (
       <div className="msg user enter" style={style}>
         <div className="bubble">
-          <div className={`to ${item.agent ?? 'claude'}`}>→ {AGENT_LABEL[item.agent ?? 'claude']}에게</div>
+          <div className={`to ${item.agent ?? 'claude'}`}>
+            → {AGENT_LABEL[item.agent ?? 'claude']}에게
+            {item.steer && (
+              <span className="steer-tag" title="답변 도중에 보내서 그 답변에 바로 반영했어요">
+                답변 중 보냄
+              </span>
+            )}
+          </div>
           <div className="user-text">{item.text}</div>
         </div>
       </div>

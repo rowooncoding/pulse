@@ -26,6 +26,18 @@ export interface ChatItem {
   note?: string;
   prompt?: string;
   imported?: boolean;
+  /** 답변 도중에 바로 보낸 말 */
+  steer?: boolean;
+}
+
+/** 답변이 끝나면 보낼 말 */
+export interface QueuedMsg {
+  id: string;
+  at: number;
+  text: string;
+  agent: AgentName;
+  permission: Permission;
+  now?: boolean;
 }
 
 export interface Chat {
@@ -47,6 +59,8 @@ export interface Chat {
   chrome?: boolean;
   viaApp?: boolean;
   scratch?: boolean;
+  /** 이 대화의 사이드 채팅 ID */
+  sideId?: string;
   items: ChatItem[];
   running?: boolean;
 }
@@ -70,6 +84,8 @@ export interface ChatMeta {
   scratch?: boolean;
   /** 이 대화 전용 워크트리가 있는지(지울 때 함께 지울 수 있음) */
   worktree?: boolean;
+  /** 답변이 끝나면 보낼 말 */
+  queue?: QueuedMsg[];
 }
 
 export interface Session {
@@ -214,7 +230,12 @@ export const api = {
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
   purgeArchived: (withFiles: boolean) => call<{ removed: number }>('POST', '/api/archive/purge', { withFiles }),
   create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
-  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean; viaApp?: boolean }) => call('POST', `/api/chats/${id}/send`, b),
+  /** mode: now = 답변 중이면 지금 답변에 끼워 넣기, queue = 답변이 끝나면 보내기 */
+  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean; viaApp?: boolean; mode?: 'now' | 'queue' }) =>
+    call('POST', `/api/chats/${id}/send`, b),
+  unqueue: (id: string, qid: string, send = false) => call('POST', `/api/chats/${id}/unqueue`, { qid, send }),
+  side: (id: string, b: { agent: AgentName; text: string; model?: string; fresh?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/side`, b),
+  sideReset: (id: string) => call('POST', `/api/chats/${id}/sidereset`, {}),
   handoff: (id: string, b: { to: AgentName; mode: HandoffMode; note?: string; permission: Permission; model?: string; chrome?: boolean; viaApp?: boolean }) =>
     call('POST', `/api/chats/${id}/handoff`, b),
   stop: (id: string) => call('POST', `/api/chats/${id}/stop`, {}),

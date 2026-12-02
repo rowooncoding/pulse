@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, type GitStatus } from './api';
 import { copyText } from './CodeBlock';
 import { parseDiff } from './diffParse';
@@ -27,7 +27,7 @@ const BranchIcon = () => (
  * 대화 오른쪽 작업 패널: 지금 브랜치·시작점·원격과의 차이·커밋, 그리고 바뀐 코드.
  * 열려 있는 동안 답변 중이면 4초마다, 끝나면 한 번, 창으로 돌아오면 한 번 새로 읽는다.
  */
-export function SidePanel({ chatId, running, onClose, notify }: { chatId: string; running: boolean; onClose: () => void; notify: (m: string) => void }) {
+export function SidePanel({ chatId, running, onClose, notify, head }: { chatId: string; running: boolean; onClose: () => void; notify: (m: string) => void; head?: ReactNode }) {
   const [st, setSt] = useState<GitStatus>();
   const [err, setErr] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -100,7 +100,7 @@ export function SidePanel({ chatId, running, onClose, notify }: { chatId: string
   return (
     <aside className="sp" aria-label="작업 상태">
       <div className="sp-head">
-        <b>작업 상태</b>
+        {head ?? <b>작업 상태</b>}
         <span className="sp-at">{at ? `${ago(at)} 확인` : ''}</span>
         <span className="grow" />
         <button className={`icon-btn ${loading ? 'spinning' : ''}`} title="새로 읽기" aria-label="새로 읽기" onClick={() => void load()}>

@@ -1033,11 +1033,59 @@ body.resizing { cursor: col-resize; user-select: none; }
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(to bottom, rgba(var(--fade-rgb), 0) 0%, rgba(var(--fade-rgb), 0.45) 45%, rgba(var(--fade-rgb), 0.7) 100%);
-  backdrop-filter: blur(16px) saturate(130%);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  background: linear-gradient(to bottom, rgba(var(--fade-rgb), 0) 0%, rgba(var(--fade-rgb), 0.32) 40%, rgba(var(--fade-rgb), 0.55) 100%);
+  backdrop-filter: blur(14px) saturate(125%);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
   /* 위쪽 경계가 칼로 자른 듯 보이지 않게 흐림도 서서히 시작 */
-  mask-image: linear-gradient(to bottom, transparent 0, #000 64px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 64px);
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.6) 40px, #000 96px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.6) 40px, #000 96px);
+  /* 뒤에 가려진 글이 있을 때만(위로 스크롤했을 때) 흐림이 나타난다. 맨 아래에선 배경이 끝까지 그대로 보인다 */
+  opacity: 0;
+  transition: opacity 0.35s ease;
 }
+.chat-main > .composer-wrap.covered::before { opacity: 1; }
+/* 대화가 짧아도 메시지 영역(크리스마스 테마의 판)이 아래 끝까지 이어지게 */
+.messages { display: flex; flex-direction: column; }
+.messages-inner { flex: 1 0 auto; width: 100%; }
+[data-theme='xmas'] .chat-main > .messages .messages-inner { margin-bottom: 0; border-radius: 18px 18px 0 0; }
+
+/* ── 답변 중 보내기: 대기열·단축키 표시 ── */
+kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
+.composer-bar .btn.send, .composer-bar .btn.stop, .sc-bar .btn { margin-left: 0; }
+.btn.stop.icon { padding-left: 10px; padding-right: 10px; }
+.btn.queue-send { font-size: 12px; color: var(--text-2); }
+.btn.queue-send:hover { color: var(--text); }
+.queue { list-style: none; margin: 0 0 8px; padding: 0 0 8px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px dashed rgba(255, 255, 255, 0.08); }
+.queue-item { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); font-size: 12.5px; animation: fadeThrough 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.queue-ico { color: var(--text-3); font-size: 11px; }
+.queue-item.claude .queue-ico { color: var(--claude); }
+.queue-item.codex .queue-ico { color: var(--codex); }
+.queue-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.queue-when { color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.queue-btn { font-size: 11.5px; color: var(--text-2); padding: 3px 8px; border-radius: 6px; white-space: nowrap; }
+.queue-btn:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.queue-btn.x { padding: 3px 6px; }
+.msg.user .steer-tag { display: inline-block; margin-left: 6px; font-size: 10.5px; color: var(--amber); opacity: 0.85; }
+
+/* ── 오른쪽 패널 탭 · 사이드 채팅 ── */
+.sp-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, 0.04); }
+.sp-tabs button { position: relative; font-size: 12.5px; padding: 4px 10px; border-radius: 7px; color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; }
+.sp-tabs button:hover { color: var(--text); }
+.sp-tabs button.on { background: rgba(255, 255, 255, 0.09); color: var(--text); font-weight: 600; }
+.sp-live { width: 6px; height: 6px; border-radius: 50%; background: var(--claude); box-shadow: 0 0 0 3px rgba(255, 122, 77, 0.18); animation: glowBreath 1.6s ease-in-out infinite; }
+.side-chat { min-height: 0; }
+.sc-messages { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 18px; display: flex; flex-direction: column; gap: 14px; }
+.sc-messages .msg { font-size: 13.5px; }
+.sc-messages .msg.user .bubble { max-width: 92%; }
+.sc-empty { margin: auto 6px; text-align: center; color: var(--text-2); font-size: 12.5px; line-height: 1.6; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.sc-empty b { color: var(--text); font-size: 13.5px; }
+.sc-empty p { margin: 0; }
+.sc-empty-ico { font-size: 22px; opacity: 0.8; }
+.sc-eg { color: var(--text-3); font-size: 12px; }
+.sc-input { margin: 0 12px 12px; padding: 10px 10px 8px; border-radius: 14px; background: rgba(24, 25, 31, 0.75); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.7); }
+.sc-input:focus-within { border-color: rgba(255, 255, 255, 0.18); }
+.sc-input textarea { width: 100%; resize: none; background: transparent; border: 0; outline: none; font-size: 13.5px; line-height: 1.5; padding: 2px 4px 8px; max-height: 160px; color: var(--text); }
+.sc-bar { display: flex; align-items: center; gap: 6px; }
+.sc-note { font-size: 11px; color: var(--text-3); }
+[data-theme='xmas'] .sc-input { background: rgba(37, 36, 39, 0.78); border-color: rgba(255, 244, 228, 0.14); }
 .chat-main > .composer-wrap .composer { box-shadow: 0 18px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
