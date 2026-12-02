@@ -103,7 +103,7 @@ export function NewChat(p: { models?: ModelOptions; repos: Repo[]; onCreated: (i
               checked={worktree}
               onChange={setWorktree}
               label="워크트리에서 작업"
-              title="켜면 이 대화만을 위한 워크트리(~/.ai-status/worktrees)와 브랜치 ai-chat/…를 만들어 그 안에서 작업해요. 원래 폴더는 건드리지 않아요."
+              title="켜면 이 대화만을 위한 워크트리(~/.ai-status/worktrees)와 브랜치(첫 메시지를 보고 feature/… 또는 fix/…로 이름을 지어요)를 만들어 그 안에서 작업해요. 원래 폴더는 건드리지 않아요."
             />
           )}
           {!noFolder && (
@@ -121,7 +121,7 @@ export function NewChat(p: { models?: ModelOptions; repos: Repo[]; onCreated: (i
           ) : (
             <>
               {repo.replace(/^\/Users\/[^/]+/, '~')}
-              {!auto && worktree && <span className="wt-note"> → 새 워크트리 · 브랜치 ai-chat/…</span>}
+              {!auto && worktree && <span className="wt-note"> → 새 워크트리 · 브랜치 feature/… 또는 fix/…</span>}
               {!auto && !worktree && <span className="muted-note"> 에서 바로 작업해요</span>}
               {auto && <span className="wt-note"> → 자동 교차 리뷰는 항상 새 워크트리에서 돌아요</span>}
             </>

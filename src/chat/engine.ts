@@ -5,6 +5,7 @@
 //   Codex:  codex exec --json … / codex exec resume <스레드> --json …
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
+import { guessType, suggestBranch } from './branchName.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -110,10 +111,16 @@ export interface ChatMeta {
   parentId?: string;
   archived?: boolean;
   scratch?: boolean;
+  /** 이 대화 전용 워크트리가 있는지 */
+  worktree?: boolean;
 }
 
 const CHAT_DIR = path.join(os.homedir(), '.ai-status', 'chats');
 const WORKTREE_DIR = path.join(os.homedir(), '.ai-status', 'worktrees');
+/** 이 대화를 위해 만든 워크트리인지(~/.ai-status/worktrees/<프로젝트>/<대화ID>). 부모 워크트리를 함께 쓰는 하위 대화는 아니다 */
+function ownsWorktree(c: { id: string; cwd: string; repo?: string; branch?: string }): boolean {
+  return Boolean(c.repo && c.branch) && path.basename(c.cwd) === c.id && path.dirname(path.dirname(c.cwd)) === WORKTREE_DIR;
+}
 /** 폴더 없이 시작한 대화의 빈 작업 공간: ~/.ai-status/scratch/<날짜>/<대화ID> */
 const SCRATCH_DIR = path.join(os.homedir(), '.ai-status', 'scratch');
 /** 화면에서 "폴더 없이"를 고르면 오는 값 */
@@ -265,6 +272,7 @@ export class ChatManager extends EventEmitter {
           parentId: c.parentId,
           archived: c.archived,
           scratch: c.scratch,
+          worktree: ownsWorktree(c),
         };
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -347,14 +355,17 @@ export class ChatManager extends EventEmitter {
         at: Date.now(),
         text: `폴더 없이 시작한 대화예요. 빈 작업 공간(${c.cwd.replace(os.homedir(), '~')})에서 작업해요. 만든 파일은 여기에 남아요.`,
       });
-    } else if (o.worktree) this.makeWorktree(c, o.cwd);
+    } else if (o.worktree) this.makeWorktree(c, o.cwd, o.text);
     this.chats.set(c.id, c);
     this.send(c.id, o);
     return c;
   }
 
-  /** 대화 전용 워크트리: from 폴더(원래 저장소 또는 부모 워크트리)의 마지막 커밋에서 새 브랜치로 작업한다 */
-  private makeWorktree(c: Chat, from: string) {
+  /**
+   * 대화 전용 워크트리: from 폴더(원래 저장소 또는 부모 워크트리)의 마지막 커밋에서 새 브랜치로 작업한다.
+   * 브랜치는 먼저 임시 이름(feature/<대화ID> 또는 fix/<대화ID>)으로 만들고, 첫 메시지를 보고 지은 이름으로 곧 바꾼다.
+   */
+  private makeWorktree(c: Chat, from: string, text: string) {
     const top = git(from, ['rev-parse', '--show-toplevel']);
     if (!top) throw new Error('git 저장소가 아니라 워크트리를 만들 수 없어요');
     const dirty = git(top, ['status', '--porcelain']);
@@ -364,7 +375,7 @@ export class ChatManager extends EventEmitter {
     const root = common && path.basename(common) === '.git' ? path.dirname(common) : top;
     c.repo = root;
     c.project = path.basename(root);
-    c.branch = `ai-chat/${c.id}`;
+    c.branch = `${guessType(text)}/${c.id}`;
     c.cwd = path.join(WORKTREE_DIR, c.project, c.id);
     fs.mkdirSync(path.dirname(c.cwd), { recursive: true });
     try {
@@ -373,12 +384,34 @@ export class ChatManager extends EventEmitter {
       const msg = (e as { stderr?: Buffer }).stderr?.toString().trim();
       throw new Error(`워크트리를 만들지 못했어요: ${msg || String(e)}`);
     }
-    c.items.push({
-      id: rid(),
-      kind: 'notice',
-      at: Date.now(),
-      text: `워크트리에서 작업해요 · 브랜치 ${c.branch} (${head}의 마지막 커밋에서 시작)${dirty ? ' · 시작한 폴더의 커밋하지 않은 변경은 포함되지 않아요' : ''}`,
+    const noticeText = (naming: boolean) =>
+      `워크트리에서 작업해요 · 브랜치 ${c.branch}${naming ? ' (이름 정하는 중…)' : ''} · ${head}의 마지막 커밋에서 시작${dirty ? ' · 시작한 폴더의 커밋하지 않은 변경은 포함되지 않아요' : ''}`;
+    const notice: ChatItem = { id: rid(), kind: 'notice', at: Date.now(), text: noticeText(true) };
+    c.items.push(notice);
+    void this.nameBranch(c, text).finally(() => {
+      if (this.chats.get(c.id) !== c) return;
+      notice.text = noticeText(false);
+      this.emitItem(c, notice, true);
     });
+  }
+
+  /** 첫 메시지로 지은 이름(feature/… · fix/…)으로 임시 브랜치를 바꾼다. 같은 이름이 있으면 -2, -3…을 붙인다 */
+  private async nameBranch(c: Chat, text: string) {
+    const temp = c.branch;
+    const got = await suggestBranch(text, agentEnv());
+    if (!got || !c.repo || c.branch !== temp || this.chats.get(c.id) !== c) return;
+    const base = `${got.type}/${got.slug}`;
+    let name = base;
+    for (let i = 2; i < 50 && git(c.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]); i++) name = `${base}-${i}`;
+    if (git(c.repo, ['check-ref-format', '--branch', name]) !== name) return;
+    try {
+      execFileSync('git', ['-C', c.cwd, 'branch', '-m', temp!, name], { stdio: 'ignore', timeout: 10_000 });
+      c.branch = name;
+      this.touch(c);
+      this.emit('list');
+    } catch {
+      // 바꾸지 못하면 임시 이름을 그대로 쓴다
+    }
   }
 
   /**
@@ -406,7 +439,7 @@ export class ChatManager extends EventEmitter {
     // 폴더 없이 시작한 대화는 git 저장소가 아니라 워크트리 없이 같은 작업 공간을 쓴다
     if (parent.scratch) o = { ...o, worktree: false };
     c.scratch = parent.scratch;
-    if (o.worktree) this.makeWorktree(c, parent.cwd);
+    if (o.worktree) this.makeWorktree(c, parent.cwd, o.text);
     else c.branch = parent.branch;
     const parentSession = o.agent === 'claude' ? parent.claudeSession : parent.codexThread;
     const native = !o.worktree && Boolean(parentSession);
@@ -449,7 +482,8 @@ export class ChatManager extends EventEmitter {
 
   /** 대화 전용 워크트리와 브랜치를 지운다(커밋하지 않은 변경도 사라진다) */
   private removeWorktree(c: Chat) {
-    if (!c.repo || !c.branch) return;
+    // 부모의 워크트리를 함께 쓰는 하위 대화를 지울 때 부모의 워크트리·브랜치까지 지우지 않게
+    if (!ownsWorktree(c) || !c.repo || !c.branch) return;
     try {
       execFileSync('git', ['-C', c.repo, 'worktree', 'remove', '--force', c.cwd], { stdio: 'ignore', timeout: 60_000 });
     } catch {

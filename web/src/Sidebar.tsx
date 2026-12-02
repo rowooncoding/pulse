@@ -103,7 +103,7 @@ export function Sidebar(p: {
     // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
     const withWt = c.scratch
       ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
-      : Boolean(c.branch?.startsWith('ai-chat/')) && confirm(`워크트리 폴더와 브랜치 ${c.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
+      : Boolean(c.worktree) && confirm(`워크트리 폴더와 브랜치 ${c.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
     try {
       await api.remove(c.id, withWt);
       p.onChatRemoved(c.id);
@@ -117,7 +117,7 @@ export function Sidebar(p: {
     const all = p.chats.filter((c) => c.archived);
     if (!all.length) return;
     if (!confirm(`보관함의 대화 ${all.length}개를 모두 지울까요?\nClaude·Codex 쪽 세션 기록은 그대로 남아요.`)) return;
-    const withFolders = all.filter((c) => c.scratch || c.branch?.startsWith('ai-chat/'));
+    const withFolders = all.filter((c) => c.scratch || c.worktree);
     const withFiles =
       withFolders.length > 0 &&
       confirm(`이 중 ${withFolders.length}개는 워크트리나 빈 작업 공간 폴더가 있어요. 그 폴더(와 워크트리 브랜치)도 함께 지울까요?\n커밋하지 않은 변경·만든 파일은 사라지고 되돌릴 수 없어요.\n취소를 누르면 폴더는 남겨 둬요.`);

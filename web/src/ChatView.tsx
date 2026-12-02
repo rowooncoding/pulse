@@ -210,7 +210,7 @@ export function ChatView(p: {
               // 워크트리 대화면 작업 공간도 지울지 한 번 더 묻는다(커밋 안 한 변경이 사라지므로)
               const withWt = chat.scratch
                 ? confirm('빈 작업 공간 폴더와 그 안에 만든 파일도 지울까요?\n되돌릴 수 없어요. 취소를 누르면 폴더는 남겨 둬요.')
-                : Boolean(chat.branch) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
+                : Boolean(p.meta?.worktree) && confirm(`워크트리 폴더와 브랜치 ${chat.branch}도 지울까요?\n커밋하지 않은 변경은 사라지고 되돌릴 수 없어요.\n취소를 누르면 워크트리는 남겨 둬요.`);
               await api.remove(chat.id, withWt);
               p.onDeleted();
             }}

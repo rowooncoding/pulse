@@ -68,6 +68,8 @@ export interface ChatMeta {
   parentId?: string;
   archived?: boolean;
   scratch?: boolean;
+  /** 이 대화 전용 워크트리가 있는지(지울 때 함께 지울 수 있음) */
+  worktree?: boolean;
 }
 
 export interface Session {
