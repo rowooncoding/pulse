@@ -111,7 +111,8 @@ export function claudeUsage(force = false): Promise<ClaudeUsage> {
   claudeRunning = new Promise<ClaudeUsage>((resolve) => {
     const child = execFile(
       'claude',
-      ['-p', '/usage', '--output-format', 'json'],
+      // 세션 기록을 남기지 않는다(남기면 몇 분마다 홈 폴더에 /usage만 든 빈 세션이 쌓인다)
+      ['-p', '/usage', '--output-format', 'json', '--no-session-persistence'],
       { cwd: os.homedir(), env: { ...process.env, PATH }, timeout: 45_000, maxBuffer: 2_000_000 },
       (err, stdout) => {
         let result: ClaudeUsage;
