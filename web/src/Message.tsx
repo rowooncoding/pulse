@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { CodeBlock } from './CodeBlock';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { AGENT_LABEL, imageUrl, type ChatItem, type Part } from './api';
+import { AGENT_LABEL, api, fmtBytes, imageUrl, type ChatItem, type Part } from './api';
 import { AgentIcon } from './AgentIcon';
 
 /** claude-haiku-5-5 → Haiku 5.5, gpt-6.2-sol → GPT-6.2-Sol */
@@ -195,6 +195,19 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
             )}
           </div>
           {item.images && item.images.length > 0 && <UserImages ids={item.images} />}
+          {item.files && item.files.length > 0 && (
+            <div className="user-files">
+              {item.files.map((f) => (
+                <button key={f.id} className="user-file" title={`${f.path}\n눌러서 Finder에서 보기`} onClick={() => void api.reveal(f.path).catch(() => {})}>
+                  <span className="uf-ico" aria-hidden>
+                    📄
+                  </span>
+                  <span className="uf-name">{f.name}</span>
+                  <span className="uf-size">{fmtBytes(f.size)}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {item.text && <div className="user-text">{item.text}</div>}
         </div>
       </div>

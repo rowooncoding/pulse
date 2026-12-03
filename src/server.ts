@@ -19,7 +19,7 @@ import { recentRepos } from './repos.js';
 import { claudeSkills, codexSkills } from './chat/skills.js';
 import { modelOptions } from './chat/models.js';
 import { claudeUsage, codexUsage, pulseSpend } from './usage.js';
-import { MAX_UPLOAD, attachmentMime, attachmentPath, checkImages, isImageMime, saveAttachment } from './chat/attachments.js';
+import { ATTACH_DIR, MAX_FILE, MAX_UPLOAD, attachmentMime, attachmentPath, checkFiles, checkImages, isImageMime, saveAttachment, saveFile } from './chat/attachments.js';
 import { Store, conflicts, isVisible } from './store.js';
 
 const WEB_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url));
@@ -301,6 +301,13 @@ export function serve(opts: { port: number; token: string }) {
         if (!buf.length) return json(res, 400, { error: '빈 사진이에요' });
         return json(res, 200, { id: saveAttachment(buf, mime) });
       }
+      // 파일 올리기: 파일 그대로 받고 원래 이름은 주소(?name=)로 받는다
+      if (p === '/api/files') {
+        const name = String(url.searchParams.get('name') ?? '').trim();
+        const buf = await readRaw(req, MAX_FILE);
+        if (!buf.length) return json(res, 400, { error: '빈 파일이에요(폴더는 넣을 수 없어요)' });
+        return json(res, 200, saveFile(buf, name));
+      }
 
       const body = await readBody(req);
       const agent = body.agent as AgentName;
@@ -312,17 +319,19 @@ export function serve(opts: { port: number; token: string }) {
         const cwd = String(body.cwd ?? '');
         const text = String(body.text ?? '').trim();
         const images = checkImages(body.images);
-        if (!text && !images.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const files = checkFiles(body.files).map((f) => f.id);
+        if (!text && !images.length && !files.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         if (cwd !== SCRATCH && (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())) return json(res, 400, { error: '작업 폴더를 찾지 못했어요' });
-        const c = chats.create({ cwd, agent, permission, text, images, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
+        const c = chats.create({ cwd, agent, permission, text, images, files, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { id: c.id });
       }
       if (m && m[2] === 'send') {
         const text = String(body.text ?? '').trim();
         const images = checkImages(body.images);
-        if (!text && !images.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const files = checkFiles(body.files).map((f) => f.id);
+        if (!text && !images.length && !files.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         // mode: now(Enter) = 답변 중이면 끼워 넣기·멈추고 보내기, queue(⌘Enter) = 답변이 끝나면 보내기
-        const o = { agent, text, permission, images, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
+        const o = { agent, text, permission, images, files, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
         if (body.mode === 'queue') chats.enqueue(m[1], o);
         else chats.sendNow(m[1], o);
         return json(res, 200, { ok: true });
@@ -396,6 +405,12 @@ export function serve(opts: { port: number; token: string }) {
       }
       if (p === '/api/reveal') {
         const target = String(body.path ?? '');
+        // 첨부 파일은 Finder에서 그 파일을 골라 보여 준다(바로 열면 실행되는 파일이 있을 수 있어 열지 않는다)
+        const att = path.resolve(target);
+        if (att.startsWith(ATTACH_DIR + path.sep) && fs.existsSync(att)) {
+          execFile('open', ['-R', att]);
+          return json(res, 200, { ok: true });
+        }
         if (!knownPaths().has(target)) return json(res, 400, { error: '알 수 없는 경로예요' });
         execFile('open', [target]);
         return json(res, 200, { ok: true });

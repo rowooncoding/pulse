@@ -6,7 +6,7 @@
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
 import { guessType, suggestBranch, suggestTitle } from './naming.js';
-import { attachmentPath, claudeImageBlock } from './attachments.js';
+import { ATTACH_DIR, attachmentPath, claudeImageBlock, fileInfo, filesNote, removeFile } from './attachments.js';
 import { readGitStatus, type GitStatus } from './gitStatus.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -58,6 +58,16 @@ export interface ChatItem {
   steer?: boolean;
   /** user: 함께 보낸 사진(attachments 아이디) */
   images?: string[];
+  /** user: 함께 보낸 파일 */
+  files?: AttFile[];
+}
+
+/** 함께 보낸 파일(화면에 이름·크기를 보이고, 누르면 Finder에서 위치를 연다) */
+export interface AttFile {
+  id: string;
+  name: string;
+  size: number;
+  path: string;
 }
 
 /** 답변이 끝나면 보낼 말(⌘Enter로 대기) */
@@ -73,12 +83,19 @@ export interface QueuedMsg {
   /** 지금 답변을 멈추고 바로 보낼 말(Codex처럼 끼워 넣을 수 없는 경우) */
   now?: boolean;
   images?: string[];
+  files?: string[];
 }
 
-type SendOpts = { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[] };
+type SendOpts = { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[]; files?: string[] };
 
 /** 사진만 보내고 글이 없을 때 에이전트에 보낼 말 */
 const IMAGE_ONLY_PROMPT = '첨부한 사진을 봐 주세요.';
+const FILE_ONLY_PROMPT = '첨부한 파일을 봐 주세요.';
+
+/** 파일 아이디 → 정보(없어진 파일은 뺀다) */
+function resolveFiles(ids?: string[]): AttFile[] {
+  return (ids ?? []).map((id) => fileInfo(id)).filter((f): f is AttFile => Boolean(f));
+}
 
 export interface Chat {
   id: string;
@@ -261,7 +278,7 @@ export class ChatManager extends EventEmitter {
   private chats = new Map<string, Chat>();
   private procs = new Map<string, ChildProcess>();
   /** 실행 중인 Claude 턴에 말을 끼워 넣는 함수(표준 입력이 열려 있는 동안) */
-  private inputs = new Map<string, { agent: AgentName; inject: (text: string, images?: string[]) => void }>();
+  private inputs = new Map<string, { agent: AgentName; inject: (text: string, images?: string[], files?: AttFile[]) => void }>();
   /** 사용자가 멈춘 프로세스. Claude CLI는 멈춤 신호를 받으면 스스로 종료 코드 143으로 끝나서, 신호만 보고는 '멈춤'인지 알 수 없다 */
   private stopped = new WeakSet<ChildProcess>();
   /** Codex 앱으로 보낸 턴: 세션 기록을 따라 읽는 중(멈출 때 쓰는 함수) */
@@ -383,11 +400,11 @@ export class ChatManager extends EventEmitter {
     this.emitItem(c, item, true);
   }
 
-  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[] }): Chat {
+  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[]; files?: string[] }): Chat {
     const id = `c${Date.now().toString(36)}${rid()}`;
     const c: Chat = {
       id,
-      title: summarize(o.text, 50) || '사진',
+      title: summarize(o.text, 50) || (o.files?.length ? (fileInfo(o.files[0])?.name ?? '파일') : '사진'),
       cwd: o.cwd,
       project: path.basename(o.cwd),
       createdAt: Date.now(),
@@ -664,11 +681,17 @@ export class ChatManager extends EventEmitter {
     // 이 대화에 붙인 사진도 지운다(다른 대화가 같은 사진을 쓰면 남긴다: 대기열·하위 대화 등)
     if (c) {
       const mine = new Set(c.items.flatMap((i) => i.images ?? []).concat((c.queue ?? []).flatMap((q) => q.images ?? [])));
-      for (const o of this.chats.values()) for (const i of o.items) for (const x of i.images ?? []) mine.delete(x);
+      const myFiles = new Set(c.items.flatMap((i) => (i.files ?? []).map((f) => f.id)).concat((c.queue ?? []).flatMap((q) => q.files ?? [])));
+      for (const o of this.chats.values())
+        for (const i of o.items) {
+          for (const x of i.images ?? []) mine.delete(x);
+          for (const f of i.files ?? []) myFiles.delete(f.id);
+        }
       for (const x of mine) {
         const f = attachmentPath(x);
         if (f) fs.rmSync(f, { force: true });
       }
+      for (const x of myFiles) removeFile(x);
     }
     this.emit('list');
   }
@@ -686,8 +709,10 @@ export class ChatManager extends EventEmitter {
     if (o.viaApp !== undefined) c.viaApp = o.viaApp;
     c.archived = false; // 보관한 대화에 다시 말하면 목록으로 꺼낸다
     // 화면에는 사용자가 쓴 말만, 에이전트에는 맥락을 붙인 지시문(prompt)을 보낸다
-    this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text, images });
-    this.run(c, o.agent, o.prompt ?? (o.text || IMAGE_ONLY_PROMPT), o.permission, images);
+    const files = resolveFiles(o.files);
+    this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text, images, files: files.length ? files : undefined });
+    const base = o.prompt ?? (o.text || (images ? IMAGE_ONLY_PROMPT : FILE_ONLY_PROMPT));
+    this.run(c, o.agent, base + filesNote(files), o.permission, images);
   }
 
   /**
@@ -703,7 +728,7 @@ export class ChatManager extends EventEmitter {
     const input = this.inputs.get(chatId);
     if (input && input.agent === o.agent && !o.prompt) {
       c.permission = o.permission;
-      input.inject(o.text, o.images?.length ? o.images : undefined);
+      input.inject(o.text, o.images?.length ? o.images : undefined, resolveFiles(o.files));
       return;
     }
     if (this.watchers.has(chatId)) {
@@ -723,7 +748,7 @@ export class ChatManager extends EventEmitter {
       return undefined;
     }
     if (o.images?.length && o.agent === 'codex' && (o.viaApp ?? c.viaApp)) throw new Error('Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄고 보내 주세요.');
-    const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined, images: o.images?.length ? o.images : undefined };
+    const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined, images: o.images?.length ? o.images : undefined, files: o.files?.length ? o.files : undefined };
     c.queue = now ? [q, ...(c.queue ?? [])] : [...(c.queue ?? []), q];
     this.touch(c);
     this.emit('list');
@@ -964,6 +989,8 @@ export class ChatManager extends EventEmitter {
       args = ['-p', '--input-format', 'stream-json', '--replay-user-messages', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...claudePermArgs(perm, Boolean(c.chrome))];
       if (c.chrome) args.push('--chrome');
       if (c.models?.claude) args.push('--model', c.models.claude);
+      // 첨부 파일 폴더는 작업 폴더 밖이라, 읽을 수 있게 열어 둔다(dontAsk 모드에서는 묻지 않고 거부되므로)
+      if (fs.existsSync(ATTACH_DIR)) args.push('--add-dir', ATTACH_DIR);
       if (c.fork?.agent === 'claude' && !c.claudeSession) args.push('--resume', c.fork.session, '--fork-session');
       else if (c.claudeSession) args.push('--resume', c.claudeSession);
     } else {
@@ -1000,23 +1027,24 @@ export class ChatManager extends EventEmitter {
       write(prompt, images);
       this.inputs.set(c.id, {
         agent,
-        inject: (text, imgs) => {
+        inject: (text, imgs, fs0) => {
+          const files = fs0?.length ? fs0 : undefined;
           // 지금까지의 답변은 여기서 끊고, 사용자 말 → 이어지는 답변 순서로 보여 준다
           const prev = cur.item;
           if (!prev.parts?.length) {
             // 아직 아무것도 답하지 않았으면 빈 답변을 남기지 않고 그 자리를 사용자 말로 바꾼다
-            const user: ChatItem = { id: prev.id, kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs };
+            const user: ChatItem = { id: prev.id, kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs, files };
             for (const k of Object.keys(prev) as (keyof ChatItem)[]) delete prev[k];
             Object.assign(prev, user);
             this.emitItem(c, prev, true);
           } else {
             if (prev.status === 'running') prev.status = 'done';
             this.emitItem(c, prev, true);
-            this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs });
+            this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs, files });
           }
           cur.item = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: prev.model };
           this.push(c, cur.item);
-          write(text || IMAGE_ONLY_PROMPT, imgs);
+          write((text || (imgs ? IMAGE_ONLY_PROMPT : FILE_ONLY_PROMPT)) + filesNote(files ?? []), imgs);
         },
       });
     }
