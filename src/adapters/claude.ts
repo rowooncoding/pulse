@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,6 +50,29 @@ export function userText(rec: Record<string, any>): string | undefined {
     .join('\n')
     .trim();
   return text || undefined;
+}
+
+/**
+ * 기록을 남기지 않는 한 번짜리 실행(`claude -p … --no-session-persistence`)인지.
+ * Pulse의 제목·브랜치 이름 짓기(Haiku)와 사용량 확인(/usage)이 이렇게 실행되는데, Claude Code가 이런 실행도
+ * 실행 중 세션으로 등록하고 폴더 이름으로 이름을 지어("T-01", "<사용자 이름>-98") 사이드바에 잠깐 나타났다 사라졌다.
+ * 프로세스 명령줄은 바뀌지 않으므로 프로세스마다 한 번만 확인한다.
+ */
+const throwaway = new Map<string, boolean>();
+function isThrowaway(pid: number, startedAt = 0): boolean {
+  // pid는 끝난 뒤 다른 프로세스가 다시 쓸 수 있어 시작 시각과 함께 기억한다
+  const key = `${pid}:${startedAt}`;
+  let v = throwaway.get(key);
+  if (v === undefined) {
+    try {
+      v = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).includes('--no-session-persistence');
+    } catch {
+      v = false;
+    }
+    throwaway.set(key, v);
+    if (throwaway.size > 500) throwaway.delete(throwaway.keys().next().value!);
+  }
+  return v;
 }
 
 function isAlive(pid: number): boolean {
@@ -152,6 +176,7 @@ export class ClaudeAdapter {
       }
       if (!s?.sessionId || !s.cwd || typeof s.pid !== 'number') continue;
       if (!isAlive(s.pid)) continue;
+      if (isThrowaway(s.pid, s.startedAt)) continue;
       const prev = bySession.get(s.sessionId);
       const at = (x: SessionFile) => x.statusUpdatedAt ?? x.updatedAt ?? 0;
       if (!prev || at(s) > at(prev)) bySession.set(s.sessionId, s);
