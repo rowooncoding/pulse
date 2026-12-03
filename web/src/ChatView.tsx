@@ -91,6 +91,7 @@ export function ChatView(p: {
   const [note, setNote] = useState('');
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(chat.title);
+  const [naming, setNaming] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   // 대화를 열 때 있던 항목 수: 이 항목들만 차례로 등장시키고, 이후 새로 붙는 항목은 바로 등장
   const initialCount = useRef(chat.items.length);
@@ -195,6 +196,7 @@ export function ChatView(p: {
                 {title}
               </h2>
             )}
+            {naming && <span className="title-naming" role="status">이름 짓는 중…</span>}
           </div>
           {/* 2줄: 폴더 · 브랜치 · 에이전트(작게) */}
           <div className="head-meta">
@@ -329,6 +331,32 @@ export function ChatView(p: {
                   }}
                 >
                   <span className="menu-ico">⑂</span>하위 대화 만들기…
+                </button>
+                <div className="menu-sep" />
+                <button
+                  className="menu-row"
+                  disabled={naming}
+                  title="지금까지 보낸 요청을 보고 짧은 이름을 새로 지어요"
+                  onClick={() => {
+                    setMore(false);
+                    setNaming(true);
+                    api
+                      .retitle(chat.id)
+                      .then((r) => p.notify(`이름을 ‘${r.title}’(으)로 바꿨어요`))
+                      .catch((e) => p.notify(e.message))
+                      .finally(() => setNaming(false));
+                  }}
+                >
+                  <span className="menu-ico">✦</span>이름 새로 짓기
+                </button>
+                <button
+                  className="menu-row"
+                  onClick={() => {
+                    setMore(false);
+                    setEditing(true);
+                  }}
+                >
+                  <span className="menu-ico">✎</span>이름 직접 바꾸기
                 </button>
                 <div className="menu-sep" />
                 <button

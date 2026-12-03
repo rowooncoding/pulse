@@ -1098,6 +1098,8 @@ kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
 .chat-title { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; }
 .title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .title-line .parent-link { padding: 1px 6px; margin-left: -6px; }
+.title-naming { flex: none; font-size: 11.5px; color: var(--text-3); animation: pulse-fade 1.2s ease-in-out infinite alternate; }
+@keyframes pulse-fade { from { opacity: 1; } to { opacity: 0.4; } }
 .head-meta { display: flex; align-items: center; gap: 0; min-width: 0; font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; }
 .head-meta .meta-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .head-meta .meta-item + .meta-item::before { content: '·'; margin: 0 7px; color: var(--text-3); opacity: 0.7; }

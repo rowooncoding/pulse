@@ -321,6 +321,10 @@ export function serve(opts: { port: number; token: string }) {
         chats.archive(m[1], body.archived !== false);
         return json(res, 200, { ok: true });
       }
+      if (m && m[2] === 'retitle') {
+        const title = await chats.retitle(m[1]);
+        return json(res, 200, { ok: true, title });
+      }
       if (m && m[2] === 'rename') {
         chats.rename(m[1], String(body.title ?? ''));
         return json(res, 200, { ok: true });

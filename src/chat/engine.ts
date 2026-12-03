@@ -5,7 +5,7 @@
 //   Codex:  codex exec --json … / codex exec resume <스레드> --json …
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
-import { guessType, suggestBranch } from './branchName.js';
+import { guessType, suggestBranch, suggestTitle } from './naming.js';
 import { readGitStatus, type GitStatus } from './gitStatus.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -405,6 +405,7 @@ export class ChatManager extends EventEmitter {
     } else if (o.worktree) this.makeWorktree(c, o.cwd, o.text);
     this.chats.set(c.id, c);
     this.send(c.id, o);
+    void this.nameTitle(c, o.text);
     return c;
   }
 
@@ -506,7 +507,43 @@ export class ChatManager extends EventEmitter {
       ? `[이 대화는 앞 대화에서 갈라져 나온 하위 대화예요. 앞 맥락을 참고해서 아래 일만 맡아 주세요]\n\n${o.text}`
       : this.childContext(parent, o.text);
     this.send(c.id, { ...o, prompt });
+    void this.nameTitle(c, o.text);
     return c;
+  }
+
+  /**
+   * 첫 메시지를 보고 지은 짧은 제목으로 바꾼다(그 사이 사용자가 이름을 바꿨으면 두지 않는다).
+   * 짧은 한 줄이면 그대로 써도 읽기 좋아서 모델을 부르지 않는다.
+   */
+  private async nameTitle(c: Chat, text: string, force = false): Promise<boolean> {
+    const plain = text.trim();
+    if (!force && plain.length <= 20 && !plain.includes('\n')) return false;
+    const before = c.title;
+    const got = await suggestTitle(plain, agentEnv());
+    if (!got || this.chats.get(c.id) !== c || c.title !== before) return false;
+    c.title = got;
+    this.touch(c);
+    this.emit('list');
+    // 부모 대화에 남긴 하위 대화 카드의 제목도 맞춘다
+    const parent = c.parentId ? this.chats.get(c.parentId) : undefined;
+    const card = parent?.items.find((i) => i.id === c.parentCard);
+    if (parent && card) {
+      card.childTitle = got;
+      this.emitItem(parent, card, true);
+    }
+    return true;
+  }
+
+  /** 지금까지의 요청(처음 몇 개와 마지막)을 보고 제목을 다시 짓는다 */
+  async retitle(id: string): Promise<string> {
+    const c = this.chats.get(id);
+    if (!c) throw new Error('대화를 찾지 못했어요');
+    const users = c.items.filter((i) => i.kind === 'user' && i.text?.trim()).map((i) => i.text!.trim());
+    if (!users.length) throw new Error('아직 보낸 메시지가 없어 이름을 지을 수 없어요');
+    const picked = users.length > 4 ? [...users.slice(0, 3), users[users.length - 1]] : users;
+    const text = picked.length === 1 ? picked[0] : picked.map((u, i) => `요청 ${i + 1}: ${u.slice(0, 500)}`).join('\n\n');
+    if (!(await this.nameTitle(c, text, true))) throw new Error('이름을 짓지 못했어요. 잠시 뒤에 다시 해 주세요.');
+    return c.title;
   }
 
   private childContext(parent: Chat, task: string): string {

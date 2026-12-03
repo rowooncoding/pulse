@@ -243,6 +243,7 @@ export const api = {
   stop: (id: string) => call('POST', `/api/chats/${id}/stop`, {}),
   spawn: (id: string, b: { agent: AgentName; permission: Permission; text: string; worktree: boolean; model?: string; chrome?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/spawn`, b),
   rename: (id: string, title: string) => call('POST', `/api/chats/${id}/rename`, { title }),
+  retitle: (id: string) => call<{ title: string }>('POST', `/api/chats/${id}/retitle`, {}),
   remove: (id: string, withWorktree = false) => call('DELETE', `/api/chats/${id}${withWorktree ? '?worktree=1' : ''}`),
   openSession: (tool: AgentName, id: string) => call<{ id: string; running: boolean }>('POST', '/api/sessions/open', { tool, id }),
   ackSession: (key: string) => call('POST', '/api/sessions/ack', { key }),
