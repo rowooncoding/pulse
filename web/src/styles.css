@@ -1169,3 +1169,22 @@ kbd { font: inherit; font-size: 11px; opacity: 0.75; margin-left: 2px; }
 .user-file:hover { border-color: rgba(255, 255, 255, 0.24); background: rgba(0, 0, 0, 0.3); }
 .uf-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .uf-size { flex: none; font-size: 11px; color: var(--text-3); }
+
+/* ── 분할창: 두 대화를 나란히 ── */
+.split-panes { display: grid; height: 100%; min-height: 0; min-width: 0; }
+.split-panes > .pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.split-panes > .pane > * { flex: 1; min-height: 0; }
+/* 지금 입력하는 쪽: 위쪽에 얇은 색 띠 */
+.split-panes > .pane::after { content: ''; position: absolute; left: 12px; right: 12px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: var(--violet); opacity: 0; transition: opacity 0.15s; pointer-events: none; z-index: 5; }
+.split-panes > .pane.focused::after { opacity: 0.85; }
+.split-divider { position: relative; cursor: col-resize; touch-action: none; }
+.split-divider::before { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: var(--line); transition: background 0.15s, box-shadow 0.15s; }
+.split-divider:hover::before, body.split-dragging .split-divider::before { background: var(--violet); box-shadow: 0 0 0 1px var(--violet); }
+body.split-dragging { cursor: col-resize; user-select: none; }
+body.split-dragging iframe { pointer-events: none; }
+.head-icon.pane-close { margin-left: 2px; }
+/* 사이드바: 지금 오른쪽·왼쪽 창에 열린 대화 */
+.pane-tag { flex: none; margin-right: 5px; font-size: 10px; font-weight: 650; line-height: 15px; color: var(--violet); padding: 0 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--violet) 45%, transparent); }
+/* 분할 중에는 창이 좁아서 대화와 오른쪽 패널이 함께 줄어든다 */
+.split-panes .chat-main { min-width: 240px; }
+.split-panes .sp-wrap { flex-shrink: 1; min-width: 260px; max-width: 62%; }

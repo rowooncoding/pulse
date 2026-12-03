@@ -11,6 +11,10 @@ export type View = { type: 'new' } | { type: 'chat'; id: string } | { type: 'flo
 
 const EMPTY: State = { at: 0, sessions: [], conflicts: [], flows: [], repos: [], linked: {} };
 
+/** 분할창: 왼쪽은 지금 화면(view), 오른쪽은 대화 하나. 이 너비보다 좁으면 나누지 않는다 */
+const SPLIT_MIN = 860;
+type Pane = 'main' | 'split';
+
 export function App() {
   const [state, setState] = useState<State>(EMPTY);
   const [chats, setChats] = useState<ChatMeta[]>([]);
@@ -94,10 +98,20 @@ export function App() {
     [],
   );
 
-  // 대화를 열면 전체 기록을 받아 둔다(이후로는 실시간 이벤트로 갱신)
-  const openChat = useCallback(
+  // ── 분할창: 오른쪽 대화, 지금 입력하는 쪽, 오른쪽 패널(사이드 채팅·작업 상태)을 연 쪽, 나누는 비율 ──
+  const [split, setSplit] = useState<string | null>(null);
+  const [focus, setFocus] = useState<Pane>('main');
+  const [panelPane, setPanelPane] = useState<Pane>('main');
+  const [ratio, setRatio] = useState(() => {
+    const r = Number(localStorage.getItem('split-ratio'));
+    return r >= 0.25 && r <= 0.75 ? r : 0.5;
+  });
+  const mainRef = useRef<HTMLElement>(null);
+  const viewChat = view.type === 'chat' ? view.id : null;
+
+  // 대화 전체 기록을 받아 둔다(이후로는 실시간 이벤트로 갱신)
+  const fetchChat = useCallback(
     async (id: string) => {
-      setView({ type: 'chat', id });
       try {
         const c = await api.chat(id);
         setCache((prev) => ({ ...prev, [id]: c }));
@@ -107,6 +121,78 @@ export function App() {
     },
     [notify],
   );
+
+  /** 정한 쪽에 대화를 연다. 다른 쪽에 이미 열려 있으면 그쪽으로 옮겨 간다(같은 대화를 두 번 띄우지 않는다) */
+  const openIn = useCallback(
+    (pane: Pane, id: string) => {
+      if (split && pane === 'split') {
+        if (viewChat === id) return setFocus('main');
+        setSplit(id);
+        setFocus('split');
+      } else {
+        if (split === id) return setFocus('split');
+        setView({ type: 'chat', id });
+        setFocus('main');
+      }
+      void fetchChat(id);
+    },
+    [split, viewChat, fetchChat],
+  );
+  // 사이드바·알림에서 연 대화는 지금 입력하던 쪽에 연다
+  const openChat = useCallback((id: string) => openIn(split ? focus : 'main', id), [openIn, split, focus]);
+
+  /** 옆에 열기(⌘-클릭·사이드바 버튼): 오른쪽 창에 연다 */
+  const openSide = useCallback(
+    (id: string) => {
+      if (viewChat === id && !split) return notify('이미 열려 있는 대화예요. 다른 대화를 옆에 열어 주세요.');
+      const w = mainRef.current?.clientWidth ?? window.innerWidth;
+      if (!split && w < SPLIT_MIN) return notify(`창이 좁아서 나눌 수 없어요. 창을 ${SPLIT_MIN}px 이상으로 넓혀 주세요.`);
+      if (viewChat === id) {
+        // 왼쪽에 있던 대화를 오른쪽으로 보내면 왼쪽은 오른쪽에 있던 대화로 바꾼다
+        setView({ type: 'chat', id: split! });
+      }
+      setSplit(id);
+      setFocus('split');
+      void fetchChat(id);
+    },
+    [viewChat, split, notify, fetchChat],
+  );
+
+  /** 한쪽 닫기: 왼쪽을 닫으면 오른쪽 대화가 왼쪽(한 창)으로 온다 */
+  const closePane = useCallback(
+    (pane: Pane) => {
+      if (!split) return;
+      if (pane === 'main') setView({ type: 'chat', id: split });
+      setSplit(null);
+      setFocus('main');
+      setPanelPane('main');
+    },
+    [split],
+  );
+
+  // 가운데 경계 끌기
+  const startSplitDrag = (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    const box = mainRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const move = (ev: PointerEvent) => setRatio(Math.min(0.75, Math.max(0.25, (ev.clientX - box.left) / box.width)));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('split-dragging');
+      setRatio((r) => {
+        try {
+          localStorage.setItem('split-ratio', String(r));
+        } catch {
+          // 저장 못 해도 이번 실행에는 적용
+        }
+        return r;
+      });
+    };
+    document.body.classList.add('split-dragging');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
 
   // 화면을 바꾸지 않고 대화만 불러 둔다(사이드 채팅). 이후로는 실시간 이벤트로 갱신된다
   const loadChat = useCallback(
@@ -126,6 +212,41 @@ export function App() {
 
   // 대화 목록이 바뀌면(제목·에이전트 세션 등) 열려 있는 대화 정보를 맞춘다
   const meta = useMemo(() => Object.fromEntries(chats.map((c) => [c.id, c])), [chats]);
+
+  /** 한쪽 창의 대화. 분할 중이면 닫기 버튼을 달고, 오른쪽 패널은 한쪽에서만 열린다 */
+  const chatView = (pane: Pane, id: string) => (
+    <ChatView
+      key={id}
+      chat={cache[id]}
+      meta={meta[id]}
+      state={state}
+      notify={notify}
+      onDeleted={() => (split ? closePane(pane === 'main' ? 'main' : 'split') : setView({ type: 'new' }))}
+      onOpenChat={(x) => openIn(pane, x)}
+      models={models}
+      parentTitle={cache[id].parentId ? meta[cache[id].parentId!]?.title : undefined}
+      cache={cache}
+      loadChat={loadChat}
+      onClosePane={split ? () => closePane(pane) : undefined}
+      panelLocked={Boolean(split) && panelPane !== pane}
+      onPanelOpen={() => {
+        setPanelPane(pane);
+        // 오른쪽 패널까지 들어가기엔 좁은 쪽이면 그쪽을 넓힌다(대화와 패널이 둘 다 읽히게)
+        const w = (mainRef.current?.clientWidth ?? 0) * (pane === 'main' ? ratio : 1 - ratio);
+        if (split && w < 780) setRatio(pane === 'main' ? 0.64 : 0.36);
+      }}
+    />
+  );
+
+  const leftContent = (
+    <>
+      {view.type === 'new' && <NewChat models={models} repos={state.repos} onCreated={(id) => openIn('main', id)} onFlowStarted={() => notify('자동 교차 리뷰를 시작했어요. 왼쪽 오케스트레이션에서 볼 수 있어요.')} notify={notify} />}
+      {view.type === 'chat' && cache[view.id] && chatView('main', view.id)}
+      {view.type === 'chat' && !cache[view.id] && <div className="empty">불러오는 중…</div>}
+      {view.type === 'usage' && <UsageView notify={notify} />}
+      {view.type === 'flow' && <FlowView flow={state.flows.find((f) => f.id === view.id)} notify={notify} onRemoved={() => setView({ type: 'new' })} />}
+    </>
+  );
 
   return (
     <div className={`app ${collapsed ? 'side-collapsed' : ''}`}>
@@ -159,8 +280,13 @@ export function App() {
         state={state}
         chats={chats}
         view={view}
-        onNew={() => setView({ type: 'new' })}
+        split={split}
+        onNew={() => {
+          setView({ type: 'new' });
+          setFocus('main');
+        }}
         onChat={openChat}
+        onChatSide={openSide}
         onFlow={(id) => setView({ type: 'flow', id })}
         usage={usage}
         onUsage={() => setView({ type: 'usage' })}
@@ -168,7 +294,11 @@ export function App() {
           if (view.type === 'flow' && view.id === id) setView({ type: 'new' });
         }}
         onChatRemoved={(id) => {
-          if (view.type === 'chat' && view.id === id) setView({ type: 'new' });
+          if (split === id) closePane('split');
+          else if (view.type === 'chat' && view.id === id) {
+            if (split) closePane('main');
+            else setView({ type: 'new' });
+          }
         }}
         onSession={async (s) => {
           try {
@@ -180,7 +310,7 @@ export function App() {
         }}
         notify={notify}
       />
-      <main className="main">
+      <main className="main" ref={mainRef}>
         {/* 접혀 있을 때 왼쪽 위에 남는 버튼: 펼치기 · 새 채팅 */}
         {collapsed && (
           <div className="side-float">
@@ -197,7 +327,7 @@ export function App() {
             <path d="M6 2.75v10.5" />
           </svg>
             </button>
-            <button className="icon-btn" title="새 채팅" aria-label="새 채팅" onClick={() => setView({ type: 'new' })}>
+            <button className="icon-btn" title="새 채팅" aria-label="새 채팅" onClick={() => { setView({ type: 'new' }); setFocus('main'); }}>
               <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
                 <path d="M8 3v10M3 8h10" />
               </svg>
@@ -205,25 +335,19 @@ export function App() {
           </div>
         )}
         {!connected && <div className="banner warn">서버와 연결이 끊겼어요. 다시 연결하는 중…</div>}
-        {view.type === 'new' && <NewChat models={models} repos={state.repos} onCreated={openChat} onFlowStarted={() => notify('자동 교차 리뷰를 시작했어요. 왼쪽 오케스트레이션에서 볼 수 있어요.')} notify={notify} />}
-        {view.type === 'chat' && cache[view.id] && (
-          <ChatView
-            key={view.id}
-            chat={cache[view.id]}
-            meta={meta[view.id]}
-            state={state}
-            notify={notify}
-            onDeleted={() => setView({ type: 'new' })}
-            onOpenChat={openChat}
-            models={models}
-            parentTitle={cache[view.id].parentId ? meta[cache[view.id].parentId!]?.title : undefined}
-            cache={cache}
-            loadChat={loadChat}
-          />
+        {split ? (
+          <div className="split-panes" style={{ gridTemplateColumns: `minmax(320px, ${ratio}fr) 9px minmax(320px, ${1 - ratio}fr)` }}>
+            <section className={`pane ${focus === 'main' ? 'focused' : ''}`} onPointerDownCapture={() => setFocus('main')} onFocusCapture={() => setFocus('main')}>
+              {leftContent}
+            </section>
+            <div className="split-divider" role="separator" aria-orientation="vertical" aria-label="창 너비 조절" title="끌어서 너비 바꾸기 · 두 번 눌러 반반으로" onPointerDown={startSplitDrag} onDoubleClick={() => setRatio(0.5)} />
+            <section className={`pane ${focus === 'split' ? 'focused' : ''}`} onPointerDownCapture={() => setFocus('split')} onFocusCapture={() => setFocus('split')}>
+              {cache[split] ? chatView('split', split) : <div className="empty">불러오는 중…</div>}
+            </section>
+          </div>
+        ) : (
+          leftContent
         )}
-        {view.type === 'chat' && !cache[view.id] && <div className="empty">불러오는 중…</div>}
-        {view.type === 'usage' && <UsageView notify={notify} />}
-        {view.type === 'flow' && <FlowView flow={state.flows.find((f) => f.id === view.id)} notify={notify} onRemoved={() => setView({ type: 'new' })} />}
       </main>
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -19,6 +19,12 @@ export function ChatView(p: {
   /** 불러온 대화들(사이드 채팅을 찾는다)과 대화 불러오기 */
   cache: Record<string, Chat>;
   loadChat: (id: string) => void;
+  /** 분할창에서 이 창 닫기 */
+  onClosePane?: () => void;
+  /** 분할창에서 다른 쪽이 오른쪽 패널을 쓰고 있으면 true(이쪽 패널은 닫힌다) */
+  panelLocked?: boolean;
+  /** 이쪽에서 오른쪽 패널을 열었다고 알린다 */
+  onPanelOpen?: () => void;
 }) {
   const { chat } = p;
   const [agent, setAgent] = useState<AgentName>(chat.agent);
@@ -52,7 +58,17 @@ export function ChatView(p: {
     return v === 'side' ? 'side' : v === '1' || v === 'work' ? 'work' : null;
   });
   useEffect(() => localStorage.setItem('panel-open', panel ?? '0'), [panel]);
-  const togglePanel = (t: 'work' | 'side') => setPanel((v) => (v === t ? null : t));
+  // 분할창에서는 오른쪽 패널을 한쪽만 연다: 이쪽에서 열면 알리고, 다른 쪽이 열면 이쪽은 닫는다
+  useEffect(() => {
+    if (panel && !p.panelLocked) p.onPanelOpen?.();
+  }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (p.panelLocked) setPanel(null);
+  }, [p.panelLocked]);
+  const togglePanel = (t: 'work' | 'side') => {
+    if (p.panelLocked) p.onPanelOpen?.();
+    setPanel((v) => (v === t && !p.panelLocked ? null : t));
+  };
   // 사이드 채팅: 이 대화를 갈라 따로 묻는 숨은 대화
   const [sideId, setSideId] = useState(chat.sideId);
   const sideChat = sideId ? p.cache[sideId] : undefined;
@@ -415,6 +431,13 @@ export function ChatView(p: {
               </div>
             )}
           </div>
+          {p.onClosePane && (
+            <button className="head-icon pane-close" onClick={p.onClosePane} title="이 창 닫기(다른 쪽 대화가 한 창으로 보여요)" aria-label="이 창 닫기">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          )}
         </div>
       </header>
 

@@ -34,8 +34,12 @@ export function Sidebar(p: {
   state: State;
   chats: ChatMeta[];
   view: View;
+  /** 분할창 오른쪽에 열린 대화 */
+  split?: string | null;
   onNew: () => void;
   onChat: (id: string) => void;
+  /** 옆(오른쪽 창)에 열기 */
+  onChatSide?: (id: string) => void;
   onFlow: (id: string) => void;
   onSession: (s: Session) => void;
   onChatRemoved: (id: string) => void;
@@ -136,16 +140,19 @@ export function Sidebar(p: {
     return (
       <div
         key={c.id}
-        className={`side-item chatrow ${last} ${agents.includes('claude') && agents.includes('codex') ? 'both' : agents[0] === 'codex' ? 'only-codex' : 'only-claude'} ${depth ? 'child' : ''} ${c.archived ? 'archived' : ''} ${view.type === 'chat' && view.id === c.id ? 'active' : ''}`}
+        className={`side-item chatrow ${last} ${agents.includes('claude') && agents.includes('codex') ? 'both' : agents[0] === 'codex' ? 'only-codex' : 'only-claude'} ${depth ? 'child' : ''} ${c.archived ? 'archived' : ''} ${(view.type === 'chat' && view.id === c.id) || p.split === c.id ? 'active' : ''}`}
         style={{ '--depth': depth } as CSSProperties}
         title={`${c.title}\n${c.cwd}${c.parentId ? '\n하위 대화' : ''}`}
       >
         {depth > 0 && <span className={`tree-line ${last}`} aria-hidden />}
-        <button className="side-hit" onClick={() => p.onChat(c.id)}>
+        <button className="side-hit" onClick={(e) => ((e.metaKey || e.ctrlKey) && p.onChatSide ? p.onChatSide(c.id) : p.onChat(c.id))}>
           <AgentStack agents={agents} last={last} live={c.running} />
           <span className="side-main">
             <span className="side-title">{c.title}</span>
             <span className="side-sub">
+              {p.split && (p.split === c.id || (view.type === 'chat' && view.id === c.id)) && (
+                <span className="pane-tag">{p.split === c.id ? '오른쪽' : '왼쪽'}</span>
+              )}
               <AgentNames agents={agents} last={last} />
               <span className="sep">·</span>
               {c.project}
@@ -156,6 +163,15 @@ export function Sidebar(p: {
           </span>
         </button>
         <span className="side-actions">
+          {p.onChatSide && p.split !== c.id && (
+            <button className="icon-btn" title="옆에 열기 — 화면을 둘로 나눠 오른쪽에 열어요(⌘-클릭과 같아요)" aria-label="옆에 열기" onClick={() => p.onChatSide!(c.id)}>
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+                <path d="M8 2.75v10.5" />
+                <path d="M10.2 8h2.3M11.35 6.85v2.3" />
+              </svg>
+            </button>
+          )}
           <button
             className="icon-btn"
             title={c.archived ? '보관함에서 꺼내기' : '보관함으로 옮기기(기록·워크트리는 그대로)'}
