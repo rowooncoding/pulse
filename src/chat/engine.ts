@@ -6,6 +6,7 @@
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
 import { guessType, suggestBranch, suggestTitle } from './naming.js';
+import { attachmentPath, claudeImageBlock } from './attachments.js';
 import { readGitStatus, type GitStatus } from './gitStatus.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -55,6 +56,8 @@ export interface ChatItem {
   imported?: boolean;
   /** user: 답변 도중에 바로 보낸 말(그 답변에 끼워 넣었다) */
   steer?: boolean;
+  /** user: 함께 보낸 사진(attachments 아이디) */
+  images?: string[];
 }
 
 /** 답변이 끝나면 보낼 말(⌘Enter로 대기) */
@@ -69,9 +72,13 @@ export interface QueuedMsg {
   viaApp?: boolean;
   /** 지금 답변을 멈추고 바로 보낼 말(Codex처럼 끼워 넣을 수 없는 경우) */
   now?: boolean;
+  images?: string[];
 }
 
-type SendOpts = { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean };
+type SendOpts = { agent: AgentName; text: string; permission: Permission; prompt?: string; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[] };
+
+/** 사진만 보내고 글이 없을 때 에이전트에 보낼 말 */
+const IMAGE_ONLY_PROMPT = '첨부한 사진을 봐 주세요.';
 
 export interface Chat {
   id: string;
@@ -254,7 +261,7 @@ export class ChatManager extends EventEmitter {
   private chats = new Map<string, Chat>();
   private procs = new Map<string, ChildProcess>();
   /** 실행 중인 Claude 턴에 말을 끼워 넣는 함수(표준 입력이 열려 있는 동안) */
-  private inputs = new Map<string, { agent: AgentName; inject: (text: string) => void }>();
+  private inputs = new Map<string, { agent: AgentName; inject: (text: string, images?: string[]) => void }>();
   /** 사용자가 멈춘 프로세스. Claude CLI는 멈춤 신호를 받으면 스스로 종료 코드 143으로 끝나서, 신호만 보고는 '멈춤'인지 알 수 없다 */
   private stopped = new WeakSet<ChildProcess>();
   /** Codex 앱으로 보낸 턴: 세션 기록을 따라 읽는 중(멈출 때 쓰는 함수) */
@@ -376,11 +383,11 @@ export class ChatManager extends EventEmitter {
     this.emitItem(c, item, true);
   }
 
-  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }): Chat {
+  create(o: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean; images?: string[] }): Chat {
     const id = `c${Date.now().toString(36)}${rid()}`;
     const c: Chat = {
       id,
-      title: summarize(o.text, 50),
+      title: summarize(o.text, 50) || '사진',
       cwd: o.cwd,
       project: path.basename(o.cwd),
       createdAt: Date.now(),
@@ -654,6 +661,15 @@ export class ChatManager extends EventEmitter {
     this.saveTimers.delete(id);
     this.chats.delete(id);
     fs.rmSync(path.join(CHAT_DIR, `${id}.json`), { force: true });
+    // 이 대화에 붙인 사진도 지운다(다른 대화가 같은 사진을 쓰면 남긴다: 대기열·하위 대화 등)
+    if (c) {
+      const mine = new Set(c.items.flatMap((i) => i.images ?? []).concat((c.queue ?? []).flatMap((q) => q.images ?? [])));
+      for (const o of this.chats.values()) for (const i of o.items) for (const x of i.images ?? []) mine.delete(x);
+      for (const x of mine) {
+        const f = attachmentPath(x);
+        if (f) fs.rmSync(f, { force: true });
+      }
+    }
     this.emit('list');
   }
 
@@ -661,6 +677,8 @@ export class ChatManager extends EventEmitter {
     const c = this.chats.get(chatId);
     if (!c) throw new Error('대화를 찾지 못했어요');
     if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
+    const images = o.images?.length ? o.images : undefined;
+    if (images && o.agent === 'codex' && (o.viaApp ?? c.viaApp)) throw new Error('Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄고 보내 주세요.');
     c.agent = o.agent;
     c.permission = o.permission;
     if (o.model !== undefined) c.models = { ...c.models, [o.agent]: o.model || undefined };
@@ -668,8 +686,8 @@ export class ChatManager extends EventEmitter {
     if (o.viaApp !== undefined) c.viaApp = o.viaApp;
     c.archived = false; // 보관한 대화에 다시 말하면 목록으로 꺼낸다
     // 화면에는 사용자가 쓴 말만, 에이전트에는 맥락을 붙인 지시문(prompt)을 보낸다
-    this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text });
-    this.run(c, o.agent, o.prompt ?? o.text, o.permission);
+    this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent: o.agent, text: o.text, images });
+    this.run(c, o.agent, o.prompt ?? (o.text || IMAGE_ONLY_PROMPT), o.permission, images);
   }
 
   /**
@@ -685,7 +703,7 @@ export class ChatManager extends EventEmitter {
     const input = this.inputs.get(chatId);
     if (input && input.agent === o.agent && !o.prompt) {
       c.permission = o.permission;
-      input.inject(o.text);
+      input.inject(o.text, o.images?.length ? o.images : undefined);
       return;
     }
     if (this.watchers.has(chatId)) {
@@ -704,7 +722,8 @@ export class ChatManager extends EventEmitter {
       this.send(chatId, o);
       return undefined;
     }
-    const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined };
+    if (o.images?.length && o.agent === 'codex' && (o.viaApp ?? c.viaApp)) throw new Error('Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄고 보내 주세요.');
+    const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined, images: o.images?.length ? o.images : undefined };
     c.queue = now ? [q, ...(c.queue ?? [])] : [...(c.queue ?? []), q];
     this.touch(c);
     this.emit('list');
@@ -907,7 +926,7 @@ export class ChatManager extends EventEmitter {
     this.watchers.get(chatId)?.();
   }
 
-  private run(c: Chat, agent: AgentName, prompt: string, perm: Permission) {
+  private run(c: Chat, agent: AgentName, prompt: string, perm: Permission, images?: string[]) {
     // Claude 앱·터미널이 이 세션을 열어 두고 있으면 섞이지 않게 대화를 갈라(fork) 새 세션으로 이어 간다
     if (agent === 'claude' && c.claudeSession && !c.fork) {
       const own = new Set([...this.procs.values()].map((p) => p.pid).filter((x): x is number => typeof x === 'number'));
@@ -949,9 +968,11 @@ export class ChatManager extends EventEmitter {
       else if (c.claudeSession) args.push('--resume', c.claudeSession);
     } else {
       cmd = 'codex';
-      const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${CODEX_SANDBOX[perm]}"`, ...(c.models?.codex ? ['-m', c.models.codex] : [])];
-      if (c.fork?.agent === 'codex' && !c.codexThread) args = ['exec', 'fork', ...common, c.fork.session, prompt];
-      else args = c.codexThread ? ['exec', 'resume', ...common, c.codexThread, prompt] : ['exec', ...common, '-C', c.cwd, prompt];
+      // 사진은 --image=<파일>로 붙인다(-i는 값을 여러 개 받아 뒤의 글까지 파일로 읽을 수 있어 '='로 하나씩 주고, 지시문 앞에 --를 둔다)
+      const imgs = (images ?? []).map((id) => attachmentPath(id)).filter((f): f is string => Boolean(f)).map((f) => `--image=${f}`);
+      const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${CODEX_SANDBOX[perm]}"`, ...(c.models?.codex ? ['-m', c.models.codex] : []), ...imgs];
+      if (c.fork?.agent === 'codex' && !c.codexThread) args = ['exec', 'fork', ...common, '--', c.fork.session, prompt];
+      else args = c.codexThread ? ['exec', 'resume', ...common, '--', c.codexThread, prompt] : ['exec', ...common, '-C', c.cwd, '--', prompt];
     }
     // 갈라 시작하는 건 첫 턴 한 번뿐
     if (c.fork?.agent === agent) c.fork = undefined;
@@ -968,32 +989,34 @@ export class ChatManager extends EventEmitter {
     // Claude: 보낸 말 수와 Claude가 읽어 간 말 수(--replay-user-messages로 돌려받는다). 다 읽었으면 턴이 끝날 때 입력을 닫는다
     let sent = 0;
     let read = 0;
-    const write = (text: string) => {
+    const write = (text: string, imgs?: string[]) => {
       sent++;
-      child.stdin!.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`);
+      // 사진은 글 앞에 이미지 블록으로 붙인다
+      const blocks = (imgs ?? []).map(claudeImageBlock).filter(Boolean);
+      child.stdin!.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [...blocks, { type: 'text', text }] } })}\n`);
     };
     if (agent === 'claude') {
       child.stdin!.on('error', () => {}); // 이미 끝난 프로세스에 쓰면 나는 오류(EPIPE)는 무시
-      write(prompt);
+      write(prompt, images);
       this.inputs.set(c.id, {
         agent,
-        inject: (text) => {
+        inject: (text, imgs) => {
           // 지금까지의 답변은 여기서 끊고, 사용자 말 → 이어지는 답변 순서로 보여 준다
           const prev = cur.item;
           if (!prev.parts?.length) {
             // 아직 아무것도 답하지 않았으면 빈 답변을 남기지 않고 그 자리를 사용자 말로 바꾼다
-            const user: ChatItem = { id: prev.id, kind: 'user', at: Date.now(), agent, text, steer: true };
+            const user: ChatItem = { id: prev.id, kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs };
             for (const k of Object.keys(prev) as (keyof ChatItem)[]) delete prev[k];
             Object.assign(prev, user);
             this.emitItem(c, prev, true);
           } else {
             if (prev.status === 'running') prev.status = 'done';
             this.emitItem(c, prev, true);
-            this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent, text, steer: true });
+            this.push(c, { id: rid(), kind: 'user', at: Date.now(), agent, text, steer: true, images: imgs });
           }
           cur.item = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: prev.model };
           this.push(c, cur.item);
-          write(text);
+          write(text || IMAGE_ONLY_PROMPT, imgs);
         },
       });
     }

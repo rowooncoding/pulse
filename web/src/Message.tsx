@@ -1,8 +1,9 @@
-import { isValidElement, memo, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { isValidElement, memo, useEffect, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { CodeBlock } from './CodeBlock';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { AGENT_LABEL, type ChatItem, type Part } from './api';
+import { AGENT_LABEL, imageUrl, type ChatItem, type Part } from './api';
 import { AgentIcon } from './AgentIcon';
 
 /** claude-haiku-5-5 → Haiku 5.5, gpt-6.2-sol → GPT-6.2-Sol */
@@ -193,7 +194,8 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
               </span>
             )}
           </div>
-          <div className="user-text">{item.text}</div>
+          {item.images && item.images.length > 0 && <UserImages ids={item.images} />}
+          {item.text && <div className="user-text">{item.text}</div>}
         </div>
       </div>
     );
@@ -246,3 +248,32 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
     </div>
   );
 });
+
+/** 보낸 사진: 작게 보여 주고, 누르면 크게(바깥을 누르거나 Esc로 닫기) */
+function UserImages(p: { ids: string[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  return (
+    <>
+      <div className="user-imgs">
+        {p.ids.map((id) => (
+          <button key={id} className="user-img" onClick={() => setOpen(id)} title="크게 보기">
+            <img src={imageUrl(id)} alt="보낸 사진" loading="lazy" />
+          </button>
+        ))}
+      </div>
+      {open &&
+        createPortal(
+          <div className="lightbox" role="dialog" aria-label="사진 크게 보기" onClick={() => setOpen(null)}>
+            <img src={imageUrl(open)} alt="보낸 사진" />
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}

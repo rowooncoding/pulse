@@ -28,6 +28,8 @@ export interface ChatItem {
   imported?: boolean;
   /** 답변 도중에 바로 보낸 말 */
   steer?: boolean;
+  /** 함께 보낸 사진(attachments 아이디) */
+  images?: string[];
 }
 
 /** 답변이 끝나면 보낼 말 */
@@ -38,6 +40,7 @@ export interface QueuedMsg {
   agent: AgentName;
   permission: Permission;
   now?: boolean;
+  images?: string[];
 }
 
 export interface Chat {
@@ -163,6 +166,17 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+/** 사진 올리기: 파일을 그대로 보내고 아이디를 받는다 */
+export async function uploadImage(file: Blob): Promise<string> {
+  const res = await fetch('/api/attachments', { method: 'POST', headers: { 'content-type': file.type, 'x-ai-status-token': token }, body: file });
+  const data = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+  if (!res.ok || !data.id) throw new Error(data.error ?? `사진을 올리지 못했어요 (${res.status})`);
+  return data.id;
+}
+
+/** <img>에 쓸 사진 주소(이미지 태그는 헤더를 못 붙여서 토큰을 주소에 붙인다) */
+export const imageUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}?t=${encodeURIComponent(token)}`;
+
 export interface ModelOption {
   value: string;
   label: string;
@@ -229,9 +243,9 @@ export const api = {
   usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
   purgeArchived: (withFiles: boolean) => call<{ removed: number }>('POST', '/api/archive/purge', { withFiles }),
-  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
+  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; images?: string[]; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
   /** mode: now = 답변 중이면 지금 답변에 끼워 넣기, queue = 답변이 끝나면 보내기 */
-  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; model?: string; chrome?: boolean; viaApp?: boolean; mode?: 'now' | 'queue' }) =>
+  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; images?: string[]; model?: string; chrome?: boolean; viaApp?: boolean; mode?: 'now' | 'queue' }) =>
     call('POST', `/api/chats/${id}/send`, b),
   unqueue: (id: string, qid: string, send = false) => call('POST', `/api/chats/${id}/unqueue`, { qid, send }),
   side: (id: string, b: { agent: AgentName; text: string; model?: string; fresh?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/side`, b),

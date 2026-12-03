@@ -64,17 +64,18 @@ export function NewChat(p: { models?: ModelOptions; repos: Repo[]; onCreated: (i
           permission={perm}
           onPermission={setPerm}
           placeholder={auto ? '할 일을 적으면 Claude가 구현하고 Codex가 리뷰해요 (Enter 시작)' : undefined}
-          onSend={async (text) => {
+          onSend={async (text, _mode, images) => {
             if (!repo) {
               p.notify('저장소를 골라 주세요');
-              return;
+              throw new Error('저장소 없음');
             }
             try {
+              if (auto && !noFolder && images.length) throw new Error('자동 교차 리뷰에는 아직 사진을 넣을 수 없어요. 사진을 빼거나 교차 리뷰를 꺼 주세요.');
               if (auto && !noFolder) {
                 await api.startFlow(repo, text);
                 p.onFlowStarted();
               } else {
-                const r = await api.create({ cwd: repo, agent, permission: perm, text, worktree: worktree && !noFolder, model: models[agent] ?? '', chrome: agent === 'claude' && chrome, viaApp: agent === 'codex' && viaApp });
+                const r = await api.create({ cwd: repo, agent, permission: perm, text, images, worktree: worktree && !noFolder, model: models[agent] ?? '', chrome: agent === 'claude' && chrome, viaApp: agent === 'codex' && viaApp });
                 p.onCreated(r.id);
               }
             } catch (e) {

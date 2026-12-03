@@ -19,6 +19,7 @@ import { recentRepos } from './repos.js';
 import { claudeSkills, codexSkills } from './chat/skills.js';
 import { modelOptions } from './chat/models.js';
 import { claudeUsage, codexUsage, pulseSpend } from './usage.js';
+import { MAX_UPLOAD, attachmentMime, attachmentPath, checkImages, isImageMime, saveAttachment } from './chat/attachments.js';
 import { Store, conflicts, isVisible } from './store.js';
 
 const WEB_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url));
@@ -140,6 +141,22 @@ export function serve(opts: { port: number; token: string }) {
     res.end(JSON.stringify(body));
   };
 
+  /** 본문을 그대로 읽는다(사진 올리기). max를 넘으면 오류 */
+  const readRaw = (req: http.IncomingMessage, max: number): Promise<Buffer> =>
+    new Promise((resolve, reject) => {
+      let size = 0;
+      const parts: Buffer[] = [];
+      req.on('data', (d: Buffer) => {
+        size += d.length;
+        if (size > max) {
+          reject(new Error(`사진이 너무 커요(최대 ${Math.round(max / 1024 / 1024)}MB)`));
+          req.destroy();
+        } else parts.push(d);
+      });
+      req.on('end', () => resolve(Buffer.concat(parts)));
+      req.on('error', reject);
+    });
+
   const readBody = (req: http.IncomingMessage): Promise<any> =>
     new Promise((resolve, reject) => {
       let size = 0;
@@ -207,6 +224,23 @@ export function serve(opts: { port: number; token: string }) {
         return;
       }
 
+      // 대화에 붙인 사진 보기: <img>는 헤더를 못 붙여서 토큰을 주소로 받는다
+      const am = p.match(/^\/api\/attachments\/([^/]+)$/);
+      if (req.method === 'GET' && am) {
+        if (!tokenOk(url.searchParams.get('t') ?? undefined)) {
+          res.writeHead(401).end();
+          return;
+        }
+        const file = attachmentPath(am[1]);
+        if (!file) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': attachmentMime(am[1]), 'cache-control': 'private, max-age=31536000, immutable' });
+        fs.createReadStream(file).pipe(res);
+        return;
+      }
+
       // 실시간 이벤트(SSE): EventSource는 헤더를 못 붙여서 토큰을 주소로 받는다
       if (p === '/api/events') {
         if (!tokenOk(url.searchParams.get('t') ?? undefined)) {
@@ -259,6 +293,15 @@ export function serve(opts: { port: number; token: string }) {
       }
       if (req.method !== 'POST') return json(res, 405, { error: '지원하지 않는 요청' });
 
+      // 사진 올리기: JSON이 아니라 사진 파일 그대로(content-type: image/…) 받는다
+      if (p === '/api/attachments') {
+        const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim();
+        if (!isImageMime(mime)) return json(res, 400, { error: 'PNG·JPEG·GIF·WebP 사진만 넣을 수 있어요' });
+        const buf = await readRaw(req, MAX_UPLOAD);
+        if (!buf.length) return json(res, 400, { error: '빈 사진이에요' });
+        return json(res, 200, { id: saveAttachment(buf, mime) });
+      }
+
       const body = await readBody(req);
       const agent = body.agent as AgentName;
       const permission = (body.permission ?? 'edit') as Permission;
@@ -268,16 +311,18 @@ export function serve(opts: { port: number; token: string }) {
       if (p === '/api/chats') {
         const cwd = String(body.cwd ?? '');
         const text = String(body.text ?? '').trim();
-        if (!text) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const images = checkImages(body.images);
+        if (!text && !images.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         if (cwd !== SCRATCH && (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())) return json(res, 400, { error: '작업 폴더를 찾지 못했어요' });
-        const c = chats.create({ cwd, agent, permission, text, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
+        const c = chats.create({ cwd, agent, permission, text, images, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { id: c.id });
       }
       if (m && m[2] === 'send') {
         const text = String(body.text ?? '').trim();
-        if (!text) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const images = checkImages(body.images);
+        if (!text && !images.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         // mode: now(Enter) = 답변 중이면 끼워 넣기·멈추고 보내기, queue(⌘Enter) = 답변이 끝나면 보내기
-        const o = { agent, text, permission, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
+        const o = { agent, text, permission, images, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
         if (body.mode === 'queue') chats.enqueue(m[1], o);
         else chats.sendNow(m[1], o);
         return json(res, 200, { ok: true });

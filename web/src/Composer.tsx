@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, type AgentName, type ModelOptions, type Permission, type QueuedMsg, type SkillInfo } from './api';
+import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, uploadImage, type AgentName, type ModelOptions, type Permission, type QueuedMsg, type SkillInfo } from './api';
 import { Dropdown, Icons, Switch, type Option } from './Dropdown';
 
 const SOURCE_LABEL: Record<SkillInfo['source'], string> = { user: '내 스킬', project: '이 저장소', plugin: '플러그인', system: '기본' };
@@ -10,14 +10,16 @@ const PERM_OPTIONS: Option<Permission>[] = [
   { value: 'full', label: PERM_LABEL.full, hint: PERM_HELP.full, icon: Icons.bolt, tone: 'full' },
 ];
 
+type Img = { key: string; url: string; id?: string; status: 'uploading' | 'ready' };
+
 /** 입력칸: [Claude Code | Codex] [권한] + 여러 줄 입력 + 보내기/멈추기 */
 export function Composer(p: {
   agent: AgentName;
   onAgent: (a: AgentName) => void;
   permission: Permission;
   onPermission: (x: Permission) => void;
-  /** now: Enter(답변 중이면 지금 답변에 끼워 넣기) · queue: ⌘Enter(답변이 끝나면 보내기) */
-  onSend: (text: string, mode: 'now' | 'queue') => Promise<void> | void;
+  /** now: Enter(답변 중이면 지금 답변에 끼워 넣기) · queue: ⌘Enter(답변이 끝나면 보내기). images: 함께 보낼 사진 아이디 */
+  onSend: (text: string, mode: 'now' | 'queue', images: string[]) => Promise<void> | void;
   running?: boolean;
   /** 답변이 끝나면 보낼 말 목록과 빼기·바로 보내기 */
   queue?: QueuedMsg[];
@@ -45,6 +47,40 @@ export function Composer(p: {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  // ── 사진: 붙여넣기(⌘V)·끌어다 놓기·📎 버튼으로 넣고, 보내기 전에 미리 올려 둔다 ──
+  const [imgs, setImgs] = useState<Img[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [imgError, setImgError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const addFiles = (files: File[]) => {
+    const pics = files.filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    if (!pics.length) {
+      if (files.length) setImgError('PNG·JPEG·GIF·WebP 사진만 넣을 수 있어요');
+      return;
+    }
+    setImgError('');
+    for (const f of pics.slice(0, 10)) {
+      const key = Math.random().toString(36).slice(2);
+      const url = URL.createObjectURL(f);
+      setImgs((cur) => [...cur, { key, url, status: 'uploading' }]);
+      uploadImage(f)
+        .then((id) => setImgs((cur) => cur.map((x) => (x.key === key ? { ...x, id, status: 'ready' } : x))))
+        .catch((e) => {
+          setImgs((cur) => cur.filter((x) => x.key !== key));
+          setImgError((e as Error).message);
+        });
+    }
+  };
+  const removeImg = (key: string) =>
+    setImgs((cur) => {
+      const x = cur.find((i) => i.key === key);
+      if (x) URL.revokeObjectURL(x.url);
+      return cur.filter((i) => i.key !== key);
+    });
+  const uploading = imgs.some((i) => i.status === 'uploading');
+  const readyIds = imgs.filter((i) => i.id).map((i) => i.id!);
+  const appBlocked = p.agent === 'codex' && Boolean(p.viaApp) && imgs.length > 0;
 
   // ── "/" 스킬 자동완성: 첫 단어가 "/…" 또는 "$…"이면 고른 에이전트의 스킬을 보여 준다 ──
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -101,18 +137,23 @@ export function Composer(p: {
     if (p.autoFocus) ref.current?.focus();
   }, [p.autoFocus]);
 
-  const blocked = Boolean(p.disabledReason) || sending;
+  const blocked = Boolean(p.disabledReason) || sending || uploading || appBlocked;
+  const hasContent = Boolean(text.trim()) || readyIds.length > 0;
   const send = async (mode: 'now' | 'queue' = 'now') => {
     const t = text.trim();
-    if (!t || blocked) return;
+    if (!hasContent || blocked) return;
     setSending(true);
     // 먼저 비운다: 보내는 동안 새로 쓴 글이 응답 뒤에 지워지지 않게
+    const sentImgs = imgs;
     setText('');
+    setImgs([]);
     try {
-      await p.onSend(t, mode);
+      await p.onSend(t, mode, readyIds);
+      sentImgs.forEach((i) => URL.revokeObjectURL(i.url));
     } catch {
-      // 실패하면 보낸 글을 되돌려 놓는다(그 사이 새로 쓴 글이 있으면 그 앞에)(알림은 보내는 쪽에서 띄운다)
+      // 실패하면 보낸 글·사진을 되돌려 놓는다(그 사이 새로 쓴 글이 있으면 그 앞에)(알림은 보내는 쪽에서 띄운다)
       setText((cur) => (cur.trim() ? `${t}\n${cur}` : t));
+      setImgs((cur) => [...sentImgs, ...cur]);
     } finally {
       setSending(false);
       ref.current?.focus();
@@ -120,7 +161,24 @@ export function Composer(p: {
   };
 
   return (
-    <div className={`composer ${p.agent} ${p.running ? 'running' : ''}`}>
+    <div
+      className={`composer ${p.agent} ${p.running ? 'running' : ''} ${dragging ? 'dragging' : ''}`}
+      onDragOver={(e) => {
+        if (p.disabledReason || ![...e.dataTransfer.types].includes('Files')) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (p.disabledReason || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        addFiles([...e.dataTransfer.files]);
+      }}
+    >
+      {dragging && <div className="drop-hint">여기에 놓으면 사진을 함께 보내요</div>}
       {p.queue && p.queue.length > 0 && (
         <ul className="queue" aria-label="답변이 끝나면 보낼 말">
           {p.queuePaused && (
@@ -140,6 +198,7 @@ export function Composer(p: {
                 ⏎
               </span>
               <span className="queue-text" title={q.text}>
+                {q.images?.length ? <span className="queue-imgs">🖼 {q.images.length}</span> : null}
                 {q.text}
               </span>
               <span className="queue-when">{q.now ? '곧 보냄' : p.running ? '끝나면 보냄' : p.queuePaused ? '멈춤' : '대기 중'}</span>
@@ -181,8 +240,34 @@ export function Composer(p: {
           </ul>
         </div>
       )}
+      {(imgs.length > 0 || imgError) && (
+        <div className="att-row">
+          {imgs.map((i) => (
+            <span key={i.key} className={`att ${i.status}`}>
+              <img src={i.url} alt="넣은 사진" />
+              {i.status === 'uploading' && <span className="att-spin" aria-label="올리는 중" />}
+              <button className="att-x" title="빼기" aria-label="사진 빼기" onClick={() => removeImg(i.key)}>
+                ✕
+              </button>
+            </span>
+          ))}
+          {appBlocked && <span className="att-note warn">Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄거나 사진을 빼 주세요.</span>}
+          {imgError && (
+            <span className="att-note warn" role="alert">
+              {imgError}
+            </span>
+          )}
+        </div>
+      )}
       <textarea
         ref={ref}
+        onPaste={(e) => {
+          const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+          if (!files.length || p.disabledReason) return;
+          // 글 없이 사진만 복사했으면 붙여넣기를 사진 넣기로 바꾼다(글이 함께 있으면 글도 붙인다)
+          if (!e.clipboardData.getData('text/plain')) e.preventDefault();
+          addFiles(files);
+        }}
         value={text}
         rows={1}
         placeholder={
@@ -223,6 +308,30 @@ export function Composer(p: {
         }}
       />
       <div className="composer-bar">
+        <button
+          className="att-btn"
+          title="사진 넣기 — ⌘V로 붙여넣거나 끌어다 놓아도 돼요"
+          aria-label="사진 넣기"
+          disabled={Boolean(p.disabledReason)}
+          onClick={() => fileRef.current?.click()}
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
+            <rect x="2" y="3" width="12" height="10" rx="2" />
+            <circle cx="6" cy="6.6" r="1.2" />
+            <path d="M2.6 11.6 6.4 8.4l2.4 2 1.8-1.4 2.8 2.4" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles([...(e.target.files ?? [])]);
+            e.target.value = '';
+          }}
+        />
         <div className={`seg ${p.agent}`} role="radiogroup" aria-label="에이전트">
           <span className="seg-thumb" aria-hidden />
           {(['claude', 'codex'] as AgentName[]).map((a) => (
@@ -274,20 +383,20 @@ export function Composer(p: {
         )}
         {p.extra}
         <span className="grow" />
-        {p.running && text.trim() && (
+        {p.running && hasContent && (
           <button className="btn ghost queue-send" disabled={blocked} onClick={() => void send('queue')} title="지금 답변이 끝나면 보내요">
             끝나면 <kbd>⌘↵</kbd>
           </button>
         )}
         {p.running && (
-          <button className={`btn stop ${text.trim() ? 'icon' : ''}`} onClick={p.onStop} title="지금 답변 멈추기">
-            ■{text.trim() ? '' : ' 멈추기'}
+          <button className={`btn stop ${hasContent ? 'icon' : ''}`} onClick={p.onStop} title="지금 답변 멈추기">
+            ■{hasContent ? '' : ' 멈추기'}
           </button>
         )}
-        {(!p.running || text.trim()) && (
+        {(!p.running || hasContent) && (
           <button
             className={`btn send ${p.agent}`}
-            disabled={!text.trim() || blocked}
+            disabled={!hasContent || blocked}
             onClick={() => void send('now')}
             title={p.running ? '지금 답변에 바로 끼워 넣어요(Claude는 다음 단계에서 읽고, Codex는 멈춘 뒤 이어서 답해요)' : undefined}
           >
