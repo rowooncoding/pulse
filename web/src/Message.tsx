@@ -208,6 +208,19 @@ export const Message = memo(function Message({ item, order = 0, onOpenChat }: { 
               ))}
             </div>
           )}
+          {item.folders && item.folders.length > 0 && (
+            <div className="user-files">
+              {item.folders.map((f) => (
+                <button key={f.path} className="user-file folder" title={`${f.path}\n연결한 폴더(복사본 아님) · 눌러서 Finder에서 열기`} onClick={() => void api.reveal(f.path).catch(() => {})}>
+                  <span className="uf-ico" aria-hidden>
+                    📁
+                  </span>
+                  <span className="uf-name">{f.name}</span>
+                  <span className="uf-size">폴더 연결</span>
+                </button>
+              ))}
+            </div>
+          )}
           {item.text && <div className="user-text">{item.text}</div>}
         </div>
       </div>

@@ -4,9 +4,23 @@
 import AppKit
 import WebKit
 
-final class WebWindowController: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+/// Finder에서 끌어다 놓은 항목의 진짜 경로를 기억해 두는 웹 화면.
+/// 웹 화면은 보안상 놓은 파일의 경로를 모르고 폴더는 아예 읽지 못해서, 앱이 경로를 먼저 챙겨 두고 화면이 물어보면 알려 준다.
+final class PulseWebView: WKWebView {
+    var droppedPaths: [String] = []
+    var droppedAt = Date.distantPast
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        droppedPaths = urls.map { $0.path }
+        droppedAt = Date()
+        return super.performDragOperation(sender)
+    }
+}
+
+final class WebWindowController: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply {
     private(set) var window: NSWindow?
-    private var webView: WKWebView?
+    private var webView: PulseWebView?
     private let baseURL: URL
     private let host: String
     private let port: Int
@@ -50,7 +64,9 @@ final class WebWindowController: NSObject, WKNavigationDelegate, WKUIDelegate, N
         let config = WKWebViewConfiguration()
         // 화면 설정(고른 모델·필터·접힘 등)이 앱을 다시 켜도 남도록 기본 저장소를 쓴다. 서버 토큰은 매번 주소로 새로 받는다
         config.websiteDataStore = .default()
-        let web = WKWebView(frame: .zero, configuration: config)
+        // 화면 → 앱 통로(window.webkit.messageHandlers.pulse): 폴더 고르기 창, 끌어다 놓은 경로
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "pulse")
+        let web = PulseWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.setValue(false, forKey: "drawsBackground")
@@ -137,6 +153,39 @@ final class WebWindowController: NSObject, WKNavigationDelegate, WKUIDelegate, N
         } else {
             a.runModal()
             completionHandler()
+        }
+    }
+
+    // 화면이 보낸 요청에 답한다(JS에서는 Promise로 받는다)
+    // - {cmd: "pick", folders: Bool, files: Bool, multiple: Bool} → 고른 경로 목록(취소하면 [])
+    // - {cmd: "dropped"} → 방금 끌어다 놓은 항목의 경로(한 번 알려 주면 비운다)
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        // 우리 화면(127.0.0.1:<포트>)이 보낸 것만 받는다
+        let origin = message.frameInfo.securityOrigin
+        guard origin.host == host, origin.port == port, let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else {
+            return replyHandler(nil, "허용하지 않는 요청")
+        }
+        switch cmd {
+        case "dropped":
+            guard let web = webView, Date().timeIntervalSince(web.droppedAt) < 5 else { return replyHandler([String](), nil) }
+            let paths = web.droppedPaths
+            web.droppedPaths = []
+            replyHandler(paths, nil)
+        case "pick":
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = body["folders"] as? Bool ?? true
+            panel.canChooseFiles = body["files"] as? Bool ?? false
+            panel.allowsMultipleSelection = body["multiple"] as? Bool ?? false
+            panel.canCreateDirectories = true
+            panel.prompt = (body["prompt"] as? String) ?? "고르기"
+            if let m = body["message"] as? String { panel.message = m }
+            let done: (NSApplication.ModalResponse) -> Void = { r in
+                replyHandler(r == .OK ? panel.urls.map { $0.path } : [String](), nil)
+            }
+            if let w = window { panel.beginSheetModal(for: w, completionHandler: done) } else { done(panel.runModal()) }
+        default:
+            replyHandler(nil, "모르는 요청: \(cmd)")
         }
     }
 

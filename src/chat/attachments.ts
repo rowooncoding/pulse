@@ -152,3 +152,87 @@ export function filesNote(files: { name: string; size: number; path: string }[])
     ...files.map((f) => `- ${f.path} (${fmtSize(f.size)})`),
   ].join('\n');
 }
+
+// ── 연결한 폴더(복사하지 않고 원래 자리를 알려 준다) ──
+
+export interface LinkedFolder {
+  path: string;
+  name: string;
+}
+
+/** 너무 넓어서 통째로 맡기면 안 되는 폴더 */
+function tooBroad(p: string): boolean {
+  const home = os.homedir();
+  return p === '/' || p === home || p === path.dirname(home) || /^\/(System|Library|Applications|Volumes|private|usr|bin|sbin|etc|var|opt)(\/[^/]+)?$/.test(p);
+}
+
+/** 연결할 폴더 확인: 있는 폴더의 절대 경로만, 홈·루트처럼 너무 넓은 곳은 막는다 */
+export function checkFolders(list: unknown): LinkedFolder[] {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw new Error('폴더 목록 형식이 틀려요');
+  if (list.length > 5) throw new Error('폴더는 한 번에 5개까지 연결할 수 있어요');
+  return list.map((x) => {
+    const p = path.resolve(String(x));
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(p);
+    } catch {
+      throw new Error(`폴더를 찾지 못했어요: ${p}`);
+    }
+    if (!st.isDirectory()) throw new Error(`폴더가 아니에요: ${p}`);
+    if (tooBroad(p)) throw new Error(`너무 넓은 폴더라 연결할 수 없어요: ${p} — 그 안의 작업 폴더를 골라 주세요`);
+    return { path: p, name: path.basename(p) };
+  });
+}
+
+/** 지시문 끝에 붙이는 연결 폴더 안내 */
+export function foldersNote(folders: LinkedFolder[]): string {
+  if (!folders.length) return '';
+  return [
+    '',
+    '',
+    `[연결한 폴더 ${folders.length}개 — 복사본이 아니라 원래 자리에 있는 폴더예요. 필요하면 열어 읽되, 사용자가 시키지 않으면 이 폴더의 파일은 고치지 마세요]`,
+    ...folders.map((f) => `- ${f.path}`),
+  ].join('\n');
+}
+
+/**
+ * 앱(메뉴바)에서 끌어다 놓거나 고른 경로를 첨부로 바꾼다: 폴더는 연결, 사진은 사진으로, 나머지 파일은 복사해 둔다.
+ * (화면은 웹이라 진짜 경로를 모르고, 앱이 알려 준 경로를 서버가 직접 읽는다)
+ */
+export type Imported = { kind: 'image'; id: string; name: string; size: number } | ({ kind: 'file' } & FileInfo) | ({ kind: 'folder' } & LinkedFolder);
+
+const IMG_EXT: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+
+export function importPaths(list: unknown): Imported[] {
+  if (!Array.isArray(list) || !list.length) throw new Error('넣을 경로가 없어요');
+  if (list.length > 10) throw new Error('한 번에 10개까지 넣을 수 있어요');
+  return list.map((x) => {
+    const p = path.resolve(String(x));
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(p);
+    } catch {
+      throw new Error(`찾지 못했어요: ${p}`);
+    }
+    if (st.isDirectory()) return { kind: 'folder' as const, ...checkFolders([p])[0] };
+    if (!st.isFile()) throw new Error(`파일이나 폴더가 아니에요: ${p}`);
+    const mime = IMG_EXT[path.extname(p).toLowerCase()];
+    if (mime && st.size <= MAX_UPLOAD) return { kind: 'image' as const, id: saveAttachment(fs.readFileSync(p), mime), name: path.basename(p), size: st.size };
+    if (st.size > MAX_FILE) throw new Error(`파일이 너무 커요(최대 ${MAX_FILE / 1024 / 1024}MB): ${path.basename(p)}`);
+    return { kind: 'file' as const, ...saveFile(fs.readFileSync(p), path.basename(p)) };
+  });
+}
+
+/** 작업 공간으로 쓸 폴더 정보: git 저장소인지(워크트리·자동 교차 리뷰를 쓸 수 있는지) */
+export function folderInfo(p0: string): { path: string; name: string; git: boolean } {
+  const f = checkFolders([p0])[0];
+  let git = false;
+  try {
+    execFileSync('git', ['-C', f.path, 'rev-parse', '--show-toplevel'], { stdio: 'ignore', timeout: 3000 });
+    git = true;
+  } catch {
+    git = false;
+  }
+  return { ...f, git };
+}

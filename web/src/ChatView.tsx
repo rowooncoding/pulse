@@ -482,10 +482,10 @@ export function ChatView(p: {
             if (send) stick.current = true;
             api.unqueue(chat.id, id, send).catch((e) => p.notify(e.message));
           }}
-          onSend={async (text, mode, images, files) => {
+          onSend={async (text, mode, images, files, folders) => {
             try {
               stick.current = true;
-              await api.send(chat.id, { agent, permission: perm, text, images, files, model: models[agent] ?? '', chrome, viaApp, mode });
+              await api.send(chat.id, { agent, permission: perm, text, images, files, folders, model: models[agent] ?? '', chrome, viaApp, mode });
             } catch (e) {
               p.notify((e as Error).message);
               throw e;

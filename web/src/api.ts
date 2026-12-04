@@ -32,6 +32,13 @@ export interface ChatItem {
   images?: string[];
   /** 함께 보낸 파일 */
   files?: AttFile[];
+  /** 연결한 폴더(복사하지 않은 원래 폴더) */
+  folders?: LinkedFolder[];
+}
+
+export interface LinkedFolder {
+  path: string;
+  name: string;
 }
 
 export interface AttFile {
@@ -51,6 +58,7 @@ export interface QueuedMsg {
   now?: boolean;
   images?: string[];
   files?: string[];
+  folders?: LinkedFolder[];
 }
 
 export interface Chat {
@@ -149,6 +157,8 @@ export interface Flow {
 export interface Repo {
   path: string;
   name: string;
+  /** git 저장소인지(아니면 워크트리·자동 교차 리뷰를 쓸 수 없다) */
+  git?: boolean;
 }
 
 export interface State {
@@ -195,6 +205,25 @@ export async function uploadFile(file: File): Promise<AttFile> {
   if (!res.ok || !data.id) throw new Error(data.error ?? `파일을 올리지 못했어요 (${res.status})`);
   return data as AttFile;
 }
+
+// ── 메뉴바 앱(Pulse) 통로: 진짜 경로가 필요한 일(폴더 고르기·끌어다 놓은 폴더)은 앱이 한다. 브라우저에서는 없다 ──
+
+type NativeMsg = { cmd: 'pick'; folders?: boolean; files?: boolean; multiple?: boolean; prompt?: string; message?: string } | { cmd: 'dropped' };
+const nativeHandler = (window as unknown as { webkit?: { messageHandlers?: { pulse?: { postMessage: (m: NativeMsg) => Promise<unknown> } } } }).webkit?.messageHandlers?.pulse;
+
+/** Pulse 앱 창 안에서 열렸는지(브라우저면 false) */
+export const inApp = Boolean(nativeHandler);
+
+export const native = {
+  /** macOS 고르기 창을 띄워 고른 경로를 받는다(취소하면 빈 목록) */
+  pick: async (o: { folders?: boolean; files?: boolean; multiple?: boolean; prompt?: string; message?: string }): Promise<string[]> =>
+    nativeHandler ? ((await nativeHandler.postMessage({ cmd: 'pick', ...o })) as string[]) ?? [] : [],
+  /** 방금 끌어다 놓은 항목의 진짜 경로(Finder에서 놓은 게 아니면 빈 목록) */
+  dropped: async (): Promise<string[]> => (nativeHandler ? ((await nativeHandler.postMessage({ cmd: 'dropped' })) as string[]) ?? [] : []),
+};
+
+/** 경로로 넣은 항목: 폴더는 연결, 사진·파일은 서버가 복사해 둔다 */
+export type Imported = { kind: 'image'; id: string; name: string; size: number } | ({ kind: 'file' } & AttFile) | ({ kind: 'folder' } & LinkedFolder);
 
 export function fmtBytes(n: number): string {
   if (n < 1024) return `${n}B`;
@@ -271,9 +300,9 @@ export const api = {
   usage: (refresh = false) => call<Usage>('GET', `/api/usage${refresh ? '?refresh=1' : ''}`),
   archive: (id: string, archived: boolean) => call('POST', `/api/chats/${id}/archive`, { archived }),
   purgeArchived: (withFiles: boolean) => call<{ removed: number }>('POST', '/api/archive/purge', { withFiles }),
-  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; images?: string[]; files?: string[]; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
+  create: (b: { cwd: string; agent: AgentName; permission: Permission; text: string; images?: string[]; files?: string[]; folders?: string[]; worktree?: boolean; model?: string; chrome?: boolean; viaApp?: boolean }) => call<{ id: string }>('POST', '/api/chats', b),
   /** mode: now = 답변 중이면 지금 답변에 끼워 넣기, queue = 답변이 끝나면 보내기 */
-  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; images?: string[]; files?: string[]; model?: string; chrome?: boolean; viaApp?: boolean; mode?: 'now' | 'queue' }) =>
+  send: (id: string, b: { agent: AgentName; permission: Permission; text: string; images?: string[]; files?: string[]; folders?: string[]; model?: string; chrome?: boolean; viaApp?: boolean; mode?: 'now' | 'queue' }) =>
     call('POST', `/api/chats/${id}/send`, b),
   unqueue: (id: string, qid: string, send = false) => call('POST', `/api/chats/${id}/unqueue`, { qid, send }),
   side: (id: string, b: { agent: AgentName; text: string; model?: string; fresh?: boolean }) => call<{ id: string }>('POST', `/api/chats/${id}/side`, b),
@@ -291,6 +320,8 @@ export const api = {
   ackSession: (key: string) => call('POST', '/api/sessions/ack', { key }),
   focusSession: (key: string) => call('POST', '/api/sessions/focus', { key }),
   reveal: (p: string) => call('POST', '/api/reveal', { path: p }),
+  importPaths: (paths: string[]) => call<{ items: Imported[] }>('POST', '/api/import-paths', { paths }).then((r) => r.items),
+  addWorkspace: (path: string) => call<{ path: string; name: string; git: boolean }>('POST', '/api/workspaces', { path }),
   startFlow: (repo: string, task: string) => call('POST', '/api/flows', { repo, task }),
   hideFlow: (id: string) => call('POST', `/api/flows/${id}/hide`, {}),
   discardFlow: (id: string) => call('POST', `/api/flows/${id}/discard`, {}),

@@ -15,11 +15,11 @@ import { fileURLToPath } from 'node:url';
 import { ChatManager, SCRATCH, type AgentName, type HandoffMode, type Permission } from './chat/engine.js';
 import { discardFlow, flowSummaries, updateFlow } from './flow/review-flow.js';
 import { runCliInGhostty } from './open.js';
-import { recentRepos } from './repos.js';
+import { recentRepos, rememberFolder } from './repos.js';
 import { claudeSkills, codexSkills } from './chat/skills.js';
 import { modelOptions } from './chat/models.js';
 import { claudeUsage, codexUsage, pulseSpend } from './usage.js';
-import { ATTACH_DIR, MAX_FILE, MAX_UPLOAD, attachmentMime, attachmentPath, checkFiles, checkImages, isImageMime, saveAttachment, saveFile } from './chat/attachments.js';
+import { ATTACH_DIR, MAX_FILE, MAX_UPLOAD, attachmentMime, attachmentPath, checkFiles, checkFolders, checkImages, folderInfo, importPaths, isImageMime, saveAttachment, saveFile } from './chat/attachments.js';
 import { Store, conflicts, isVisible } from './store.js';
 
 const WEB_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url));
@@ -184,6 +184,8 @@ export function serve(opts: { port: number; token: string }) {
       ...s.flows.map((f) => f.worktree),
       ...chats.list().map((c) => c.cwd),
       ...s.sessions.map((x) => x.cwd),
+      // 대화에 연결한 폴더(Finder에서 열기)
+      ...chats.linkedFolders(),
     ]);
   };
 
@@ -310,6 +312,14 @@ export function serve(opts: { port: number; token: string }) {
       }
 
       const body = await readBody(req);
+      // 메뉴바 앱이 알려 준 경로(끌어다 놓기·고르기)를 첨부로: 폴더는 연결, 사진·파일은 복사
+      if (p === '/api/import-paths') return json(res, 200, { items: importPaths(body.paths) });
+      // 작업 공간으로 쓸 폴더를 고르면 목록에 올려 둔다
+      if (p === '/api/workspaces') {
+        const f = folderInfo(String(body.path ?? ''));
+        rememberFolder(f.path);
+        return json(res, 200, f);
+      }
       const agent = body.agent as AgentName;
       const permission = (body.permission ?? 'edit') as Permission;
       if (body.agent !== undefined && !AGENTS.has(agent)) return json(res, 400, { error: '에이전트는 claude 또는 codex' });
@@ -320,18 +330,20 @@ export function serve(opts: { port: number; token: string }) {
         const text = String(body.text ?? '').trim();
         const images = checkImages(body.images);
         const files = checkFiles(body.files).map((f) => f.id);
-        if (!text && !images.length && !files.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const folders = checkFolders(body.folders);
+        if (!text && !images.length && !files.length && !folders.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         if (cwd !== SCRATCH && (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())) return json(res, 400, { error: '작업 폴더를 찾지 못했어요' });
-        const c = chats.create({ cwd, agent, permission, text, images, files, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
+        const c = chats.create({ cwd, agent, permission, text, images, files, folders, worktree: body.worktree === true, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) });
         return json(res, 200, { id: c.id });
       }
       if (m && m[2] === 'send') {
         const text = String(body.text ?? '').trim();
         const images = checkImages(body.images);
         const files = checkFiles(body.files).map((f) => f.id);
-        if (!text && !images.length && !files.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
+        const folders = checkFolders(body.folders);
+        if (!text && !images.length && !files.length && !folders.length) return json(res, 400, { error: '보낼 말을 입력해 주세요' });
         // mode: now(Enter) = 답변 중이면 끼워 넣기·멈추고 보내기, queue(⌘Enter) = 답변이 끝나면 보내기
-        const o = { agent, text, permission, images, files, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
+        const o = { agent, text, permission, images, files, folders, model: model(body), chrome: chrome(body), viaApp: flag(body.viaApp) };
         if (body.mode === 'queue') chats.enqueue(m[1], o);
         else chats.sendNow(m[1], o);
         return json(res, 200, { ok: true });

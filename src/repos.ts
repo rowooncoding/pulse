@@ -29,6 +29,23 @@ function mainRepo(cwd: string): string | null {
   return root;
 }
 
+/** 폴더가 git 저장소 안에 있는지(하위 폴더 포함) */
+const gitCache = new Map<string, boolean>();
+function inGit(p: string): boolean {
+  if (gitCache.has(p)) return gitCache.get(p)!;
+  let ok = mainRepo(p) !== null;
+  if (!ok) {
+    try {
+      execFileSync('git', ['-C', p, 'rev-parse', '--show-toplevel'], { stdio: 'ignore', timeout: 3000 });
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  gitCache.set(p, ok);
+  return ok;
+}
+
 let known: Record<string, number> | undefined;
 
 function load(): Record<string, number> {
@@ -77,6 +94,25 @@ function seed(): Record<string, number> {
 export interface Repo {
   path: string;
   name: string;
+  /** git 저장소인지(아니면 워크트리·자동 교차 리뷰를 쓸 수 없다) */
+  git: boolean;
+}
+
+function save(k: Record<string, number>) {
+  try {
+    fs.mkdirSync(path.dirname(FILE), { recursive: true });
+    fs.writeFileSync(FILE, JSON.stringify(k));
+  } catch {
+    // 저장 실패해도 메모리 목록으로 계속
+  }
+}
+
+/** 사용자가 직접 고른 작업 폴더를 목록 맨 위에 올린다(git 저장소가 아니어도, 하위 폴더여도 그대로) */
+export function rememberFolder(p: string) {
+  const k = load();
+  k[p] = Date.now();
+  known = k;
+  save(k);
 }
 
 /** 세션들의 (cwd, 마지막 활동 시각)으로 목록을 갱신하고 최근 순으로 돌려준다 */
@@ -85,7 +121,8 @@ export function recentRepos(seen: { cwd: string; at: number }[]): Repo[] {
   let changed = false;
   for (const { cwd, at } of seen) {
     if (!cwd || cwd.includes('/.ai-status/worktrees/') || cwd === os.homedir()) continue;
-    const root = mainRepo(cwd);
+    // 직접 고른 폴더(목록에 그대로 있는 경로)는 그 폴더를, 아니면 git 저장소 본체를 올린다
+    const root = k[cwd] !== undefined ? cwd : mainRepo(cwd);
     if (!root || root === os.homedir()) continue;
     if ((k[root] ?? 0) < at) {
       k[root] = at;
@@ -97,13 +134,8 @@ export function recentRepos(seen: { cwd: string; at: number }[]): Repo[] {
     .sort((a, b) => b[1] - a[1])
     .slice(0, MAX);
   if (changed) {
-    try {
-      fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify(Object.fromEntries(list)));
-      known = Object.fromEntries(list);
-    } catch {
-      // 저장 실패해도 메모리 목록으로 계속
-    }
+    known = Object.fromEntries(list);
+    save(known);
   }
-  return list.map(([p]) => ({ path: p, name: path.basename(p) }));
+  return list.map(([p]) => ({ path: p, name: path.basename(p), git: inGit(p) }));
 }

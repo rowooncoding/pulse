@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, fmtBytes, uploadFile, uploadImage, type AgentName, type ModelOptions, type Permission, type QueuedMsg, type SkillInfo } from './api';
+import { AGENT_LABEL, PERM_HELP, PERM_LABEL, api, fmtBytes, imageUrl, inApp, native, uploadFile, uploadImage, type AgentName, type Imported, type ModelOptions, type Permission, type QueuedMsg, type SkillInfo } from './api';
 import { Dropdown, Icons, Switch, type Option } from './Dropdown';
 
 const SOURCE_LABEL: Record<SkillInfo['source'], string> = { user: '내 스킬', project: '이 저장소', plugin: '플러그인', system: '기본' };
@@ -10,8 +10,8 @@ const PERM_OPTIONS: Option<Permission>[] = [
   { value: 'full', label: PERM_LABEL.full, hint: PERM_HELP.full, icon: Icons.bolt, tone: 'full' },
 ];
 
-/** 넣은 사진·파일(보내기 전에 미리 올려 둔다). 사진은 미리보기 주소(url), 파일은 이름·크기 */
-type Img = { key: string; kind: 'image' | 'file'; url?: string; name: string; size: number; id?: string; status: 'uploading' | 'ready' };
+/** 넣은 사진·파일(보내기 전에 미리 올려 둔다)·연결한 폴더. 사진은 미리보기 주소(url), 파일은 이름·크기, 폴더는 경로(path) */
+type Img = { key: string; kind: 'image' | 'file' | 'folder'; url?: string; name: string; size: number; id?: string; path?: string; status: 'uploading' | 'ready' };
 
 /** 입력칸: [Claude Code | Codex] [권한] + 여러 줄 입력 + 보내기/멈추기 */
 export function Composer(p: {
@@ -20,7 +20,7 @@ export function Composer(p: {
   permission: Permission;
   onPermission: (x: Permission) => void;
   /** now: Enter(답변 중이면 지금 답변에 끼워 넣기) · queue: ⌘Enter(답변이 끝나면 보내기). images: 함께 보낼 사진 아이디 */
-  onSend: (text: string, mode: 'now' | 'queue', images: string[], files: string[]) => Promise<void> | void;
+  onSend: (text: string, mode: 'now' | 'queue', images: string[], files: string[], folders: string[]) => Promise<void> | void;
   running?: boolean;
   /** 답변이 끝나면 보낼 말 목록과 빼기·바로 보내기 */
   queue?: QueuedMsg[];
@@ -80,15 +80,50 @@ export function Composer(p: {
       }
     }
   };
+  // 앱(Pulse)에서 진짜 경로로 넣기: 폴더는 연결하고, 사진·파일은 서버가 그 자리에서 복사해 둔다
+  const addPaths = (paths: string[]) => {
+    if (!paths.length) return;
+    setImgError('');
+    const key = Math.random().toString(36).slice(2);
+    setImgs((cur) => [...cur, { key, kind: 'file', name: `${paths.length}개 넣는 중`, size: 0, status: 'uploading' }]);
+    api
+      .importPaths(paths)
+      .then((items: Imported[]) =>
+        setImgs((cur) => {
+          const have = new Set(cur.filter((x) => x.kind === 'folder').map((x) => x.path));
+          const add: Img[] = items
+            .filter((x) => x.kind !== 'folder' || !have.has(x.path))
+            .map((x) => {
+              const k = Math.random().toString(36).slice(2);
+              if (x.kind === 'folder') return { key: k, kind: 'folder', name: x.name, size: 0, path: x.path, status: 'ready' };
+              if (x.kind === 'image') return { key: k, kind: 'image', url: imageUrl(x.id), id: x.id, name: x.name, size: x.size, status: 'ready' };
+              return { key: k, kind: 'file', id: x.id, name: x.name, size: x.size, status: 'ready' };
+            });
+          return cur.flatMap((x) => (x.key === key ? add : [x]));
+        }),
+      )
+      .catch((e) => {
+        setImgs((cur) => cur.filter((x) => x.key !== key));
+        setImgError((e as Error).message);
+      });
+  };
+  const pickInApp = async () => {
+    try {
+      addPaths(await native.pick({ folders: true, files: true, multiple: true, prompt: '넣기', message: '폴더는 복사하지 않고 연결해요. 사진·파일은 함께 보내요.' }));
+    } catch (e) {
+      setImgError((e as Error).message);
+    }
+  };
   const removeImg = (key: string) =>
     setImgs((cur) => {
       const x = cur.find((i) => i.key === key);
-      if (x?.url) URL.revokeObjectURL(x.url);
+      if (x?.url?.startsWith('blob:')) URL.revokeObjectURL(x.url);
       return cur.filter((i) => i.key !== key);
     });
   const uploading = imgs.some((i) => i.status === 'uploading');
   const readyIds = imgs.filter((i) => i.id && i.kind === 'image').map((i) => i.id!);
   const readyFiles = imgs.filter((i) => i.id && i.kind === 'file').map((i) => i.id!);
+  const readyFolders = imgs.filter((i) => i.kind === 'folder' && i.path).map((i) => i.path!);
   const appBlocked = p.agent === 'codex' && Boolean(p.viaApp) && imgs.some((i) => i.kind === 'image');
 
   // ── "/" 스킬 자동완성: 첫 단어가 "/…" 또는 "$…"이면 고른 에이전트의 스킬을 보여 준다 ──
@@ -147,7 +182,7 @@ export function Composer(p: {
   }, [p.autoFocus]);
 
   const blocked = Boolean(p.disabledReason) || sending || uploading || appBlocked;
-  const hasContent = Boolean(text.trim()) || readyIds.length > 0 || readyFiles.length > 0;
+  const hasContent = Boolean(text.trim()) || readyIds.length > 0 || readyFiles.length > 0 || readyFolders.length > 0;
   const send = async (mode: 'now' | 'queue' = 'now') => {
     const t = text.trim();
     if (!hasContent || blocked) return;
@@ -157,8 +192,8 @@ export function Composer(p: {
     setText('');
     setImgs([]);
     try {
-      await p.onSend(t, mode, readyIds, readyFiles);
-      sentImgs.forEach((i) => i.url && URL.revokeObjectURL(i.url));
+      await p.onSend(t, mode, readyIds, readyFiles, readyFolders);
+      sentImgs.forEach((i) => i.url?.startsWith('blob:') && URL.revokeObjectURL(i.url));
     } catch {
       // 실패하면 보낸 글·사진을 되돌려 놓는다(그 사이 새로 쓴 글이 있으면 그 앞에)(알림은 보내는 쪽에서 띄운다)
       setText((cur) => (cur.trim() ? `${t}\n${cur}` : t));
@@ -181,13 +216,25 @@ export function Composer(p: {
         if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
       }}
       onDrop={(e) => {
-        if (p.disabledReason || !e.dataTransfer.files.length) return;
+        if (p.disabledReason || ![...e.dataTransfer.types].includes('Files')) return;
         e.preventDefault();
         setDragging(false);
-        addFiles([...e.dataTransfer.files]);
+        const dropped = [...e.dataTransfer.files];
+        // 폴더인지는 놓는 순간에만 알 수 있다(브라우저에서는 폴더를 읽을 수 없다)
+        const hasFolder = [...e.dataTransfer.items].some((it) => it.webkitGetAsEntry?.()?.isDirectory);
+        if (inApp) {
+          // 앱에서는 Finder에서 놓은 항목의 진짜 경로를 앱에 물어본다(웹 페이지에서 끌어온 사진처럼 경로가 없으면 그대로 올린다)
+          native
+            .dropped()
+            .then((paths) => (paths.length ? addPaths(paths) : addFiles(dropped)))
+            .catch(() => addFiles(dropped));
+          return;
+        }
+        if (hasFolder) setImgError('폴더 연결은 Pulse 앱 창에서만 돼요(브라우저는 폴더 경로를 알 수 없어요). 파일은 그대로 넣었어요.');
+        addFiles(dropped.filter((_, i) => !e.dataTransfer.items[i]?.webkitGetAsEntry?.()?.isDirectory));
       }}
     >
-      {dragging && <div className="drop-hint">여기에 놓으면 사진·파일을 함께 보내요</div>}
+      {dragging && <div className="drop-hint">{inApp ? '여기에 놓으면 사진·파일은 함께 보내고 폴더는 연결해요' : '여기에 놓으면 사진·파일을 함께 보내요'}</div>}
       {p.queue && p.queue.length > 0 && (
         <ul className="queue" aria-label="답변이 끝나면 보낼 말">
           {p.queuePaused && (
@@ -209,6 +256,7 @@ export function Composer(p: {
               <span className="queue-text" title={q.text}>
                 {q.images?.length ? <span className="queue-imgs">🖼 {q.images.length}</span> : null}
                 {q.files?.length ? <span className="queue-imgs">📄 {q.files.length}</span> : null}
+                {q.folders?.length ? <span className="queue-imgs">📁 {q.folders.length}</span> : null}
                 {q.text}
               </span>
               <span className="queue-when">{q.now ? '곧 보냄' : p.running ? '끝나면 보냄' : p.queuePaused ? '멈춤' : '대기 중'}</span>
@@ -258,6 +306,17 @@ export function Composer(p: {
                 <img src={i.url} alt="넣은 사진" />
                 {i.status === 'uploading' && <span className="att-spin" aria-label="올리는 중" />}
                 <button className="att-x" title="빼기" aria-label="사진 빼기" onClick={() => removeImg(i.key)}>
+                  ✕
+                </button>
+              </span>
+            ) : i.kind === 'folder' ? (
+              <span key={i.key} className="att-file folder ready" title={`${i.path}\n복사하지 않고 원래 폴더를 연결해요`}>
+                <span className="att-file-ico" aria-hidden>
+                  {Icons.folder}
+                </span>
+                <span className="att-file-name">{i.name}</span>
+                <span className="att-file-size">폴더 연결</span>
+                <button className="att-x file" title="빼기" aria-label={`${i.name} 폴더 빼기`} onClick={() => removeImg(i.key)}>
                   ✕
                 </button>
               </span>
@@ -333,10 +392,10 @@ export function Composer(p: {
       <div className="composer-bar">
         <button
           className="att-btn"
-          title="사진·파일 넣기 — ⌘V로 붙여넣거나 끌어다 놓아도 돼요"
-          aria-label="사진·파일 넣기"
+          title={inApp ? '사진·파일·폴더 넣기 — 폴더는 복사하지 않고 연결해요. 끌어다 놓아도 돼요' : '사진·파일 넣기 — ⌘V로 붙여넣거나 끌어다 놓아도 돼요'}
+          aria-label={inApp ? '사진·파일·폴더 넣기' : '사진·파일 넣기'}
           disabled={Boolean(p.disabledReason)}
-          onClick={() => fileRef.current?.click()}
+          onClick={() => (inApp ? void pickInApp() : fileRef.current?.click())}
         >
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
             <path d="M13.2 7.4 8 12.6a3.3 3.3 0 0 1-4.7-4.7l5.4-5.4a2.2 2.2 0 0 1 3.1 3.1L6.4 11a1.1 1.1 0 0 1-1.6-1.6l4.9-4.9" strokeLinecap="round" strokeLinejoin="round" />
