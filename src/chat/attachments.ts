@@ -71,6 +71,16 @@ export function claudeImageBlock(id: string) {
   return { type: 'image', source: { type: 'base64', media_type: attachmentMime(id), data: fs.readFileSync(file).toString('base64') } };
 }
 
+/**
+ * 사진을 직접 붙일 수 없는 곳(Codex 앱 대기열 — codex queue는 글만 받는다)에 보내는 사진 안내.
+ * Codex는 view_image 도구로 로컬 사진을 열어 볼 수 있어 경로를 알려 준다.
+ */
+export function imagesNote(ids: string[]): string {
+  const paths = ids.map(attachmentPath).filter((f): f is string => Boolean(f));
+  if (!paths.length) return '';
+  return ['', '', `[첨부 사진 ${paths.length}장 — 사용자가 함께 보낸 사진이에요. 답하기 전에 view_image 도구로 아래 경로의 사진을 열어 직접 봐 주세요]`, ...paths.map((f) => `- ${f}`)].join('\n');
+}
+
 // ── 파일(사진이 아닌 첨부) ──
 
 /** 파일 한 개 최대 크기 */

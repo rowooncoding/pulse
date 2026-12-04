@@ -124,7 +124,6 @@ export function Composer(p: {
   const readyIds = imgs.filter((i) => i.id && i.kind === 'image').map((i) => i.id!);
   const readyFiles = imgs.filter((i) => i.id && i.kind === 'file').map((i) => i.id!);
   const readyFolders = imgs.filter((i) => i.kind === 'folder' && i.path).map((i) => i.path!);
-  const appBlocked = p.agent === 'codex' && Boolean(p.viaApp) && imgs.some((i) => i.kind === 'image');
 
   // ── "/" 스킬 자동완성: 첫 단어가 "/…" 또는 "$…"이면 고른 에이전트의 스킬을 보여 준다 ──
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -181,7 +180,7 @@ export function Composer(p: {
     if (p.autoFocus) ref.current?.focus();
   }, [p.autoFocus]);
 
-  const blocked = Boolean(p.disabledReason) || sending || uploading || appBlocked;
+  const blocked = Boolean(p.disabledReason) || sending || uploading;
   const hasContent = Boolean(text.trim()) || readyIds.length > 0 || readyFiles.length > 0 || readyFolders.length > 0;
   const send = async (mode: 'now' | 'queue' = 'now') => {
     const t = text.trim();
@@ -333,7 +332,6 @@ export function Composer(p: {
               </span>
             ),
           )}
-          {appBlocked && <span className="att-note warn">Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄거나 사진을 빼 주세요.</span>}
           {imgError && (
             <span className="att-note warn" role="alert">
               {imgError}

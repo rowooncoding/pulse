@@ -6,7 +6,7 @@
 // - 같은 대화에서 에이전트별 세션을 기억해 두므로, 이어서 말하면 그 에이전트는 앞 대화를 기억한다.
 // - 넘기기: 앞 에이전트의 요청·답변·변경 상태를 정리한 지시문으로 다른 에이전트의 턴을 시작한다.
 import { guessType, suggestBranch, suggestTitle } from './naming.js';
-import { ATTACH_DIR, attachmentPath, claudeImageBlock, fileInfo, filesNote, foldersNote, removeFile, type LinkedFolder } from './attachments.js';
+import { ATTACH_DIR, attachmentPath, claudeImageBlock, fileInfo, filesNote, foldersNote, imagesNote, removeFile, type LinkedFolder } from './attachments.js';
 import { readGitStatus, type GitStatus } from './gitStatus.js';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -719,7 +719,6 @@ export class ChatManager extends EventEmitter {
     if (!c) throw new Error('대화를 찾지 못했어요');
     if (this.isRunning(chatId)) throw new Error('아직 답변 중이에요. 끝나거나 멈춘 뒤에 보내 주세요.');
     const images = o.images?.length ? o.images : undefined;
-    if (images && o.agent === 'codex' && (o.viaApp ?? c.viaApp)) throw new Error('Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄고 보내 주세요.');
     c.agent = o.agent;
     c.permission = o.permission;
     if (o.model !== undefined) c.models = { ...c.models, [o.agent]: o.model || undefined };
@@ -769,7 +768,6 @@ export class ChatManager extends EventEmitter {
       this.send(chatId, o);
       return undefined;
     }
-    if (o.images?.length && o.agent === 'codex' && (o.viaApp ?? c.viaApp)) throw new Error('Codex 앱으로 보낼 때는 사진을 넣을 수 없어요. "Codex 앱으로"를 끄고 보내 주세요.');
     const q: QueuedMsg = { id: rid(), at: Date.now(), text: o.text, agent: o.agent, permission: o.permission, model: o.model, chrome: o.chrome, viaApp: o.viaApp, now: now || undefined, images: o.images?.length ? o.images : undefined, files: o.files?.length ? o.files : undefined, folders: o.folders?.length ? o.folders : undefined };
     c.queue = now ? [q, ...(c.queue ?? [])] : [...(c.queue ?? []), q];
     this.touch(c);
@@ -991,7 +989,8 @@ export class ChatManager extends EventEmitter {
     const item: ChatItem = { id: rid(), kind: 'agent', at: Date.now(), agent, parts: [], status: 'running', model: c.models?.[agent] };
     this.push(c, item);
     if (agent === 'codex' && c.viaApp) {
-      void this.runViaCodexApp(c, item, prompt, perm);
+      // codex queue는 글만 받아서, 사진은 경로를 알려 주고 Codex의 view_image 도구로 열게 한다
+      void this.runViaCodexApp(c, item, prompt + imagesNote(images ?? []), perm);
       return;
     }
     // 지금 글을 받는 답변 항목. Claude 턴에 말을 끼워 넣으면 새 항목으로 바뀐다
